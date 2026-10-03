@@ -7,6 +7,8 @@
 #include "Audio2.h"
 #include <ArduinoJson.h>
 #include <ArduinoWebsockets.h>
+#include <Preferences.h>
+#include <WebServer.h>
 using namespace websockets;
 
 #define key 0
@@ -15,14 +17,14 @@ using namespace websockets;
 #define led2 18
 #define led1 19
 const char *wifiData[][2] = {
-    {"ChinaNet-ChuT", "p2nqghe7"}, // 替换为自己常用的wifi名和密码
-    // {"222", "12345678"},
+    {"jzai", "111222333"},
+    // {"ChinaNet-ChuT", "p2nqghe7"}, // 替换为自己常用的wifi名和密码
     // 继续添加需要的 Wi-Fi 名称和密码
 };
 
 String APPID = "36513556"; // 自己的星火大模型账号参数
 String APIKey = "1aa1f81d4ec99f93f721cfdea043b7fe";
-String APISecret = "YzdlOTgxOTE4MzBiZGQyM2I0NWY";
+String APISecret = "YzdlOTgxOTE4MzBiZGQyM2I0NWYwZDdj";
 
 bool ledstatus = true;
 bool startPlay = false;
@@ -77,6 +79,9 @@ WebsocketsClient webSocketClient;
 WebsocketsClient webSocketClient1;
 
 int loopcount = 0;
+
+Preferences preferences;
+WebServer server(80);
 void onMessageCallback(WebsocketsMessage message)
 {
     StaticJsonDocument<4096> jsonDocument;
@@ -588,9 +593,37 @@ void getTimeFromServer()
     http.end();
     // delay(50); // 可以根据实际情况调整延时时间
 }
+void testSoftAP()
+{
+    WiFi.mode(WIFI_AP);
 
+    bool result = WiFi.softAP(
+        "ESP32-Voice-Setup",
+        "12345678");
+
+    if (result)
+    {
+        Serial.println("SoftAP started");
+        Serial.print("AP IP: ");
+        Serial.println(WiFi.softAPIP());
+    }
+    else
+    {
+        Serial.println("SoftAP failed");
+    }
+}
 void setup()
 {
+    preferences.begin("wifi", true);
+
+    String savedSSID = preferences.getString("ssid", "");
+    String savedPassword = preferences.getString("password", "");
+
+    preferences.end();
+
+    Serial.println("Saved WiFi:");
+    Serial.println(savedSSID);
+
     // String Date = "Fri, 22 Mar 2024 03:35:56 GMT";
     Serial.begin(115200);
     // pinMode(ADC,ANALOG);
@@ -608,7 +641,7 @@ void setup()
     getTimeFromServer();
 
     audio2.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
-    audio2.setVolume(100);
+    audio2.setVolume(100);//还是很小声 20260806
 
     // String Date = "Fri, 22 Mar 2024 03:35:56 GMT";
     url = getUrl(websockets_server, "spark-api.xf-yun.com", "/v4.0/chat", Date);
@@ -616,11 +649,18 @@ void setup()
     urlTime = millis();
 
     ///////////////////////////////////
+
+    testSoftAP();
+    server.on("/", []()
+              { server.send(200, "text/plain", "hello"); });
+
+    server.begin();
 }
 
 void loop()
 {
-
+    server.handleClient();
+    
     webSocketClient.poll();
     webSocketClient1.poll();
     // delay(10);
@@ -646,7 +686,7 @@ void loop()
             url1 = getUrl(websockets_server1, "ws-api.xfyun.cn", "/v2/iat", Date);
         }
     }
-
+    
     if (digitalRead(key) == 0)
     {
         audio2.isplaying = 0;
@@ -755,32 +795,32 @@ float calculateRMS(uint8_t *buffer, int bufferSize)
 
     return sqrt(sum);
 }
-void audio_info(const char *info)
-{
-    Serial.print("[Audio2 info] ");
-    Serial.println(info);
-}
+// void audio_info(const char *info)
+// {
+//     Serial.print("[Audio2 info] ");
+//     Serial.println(info);
+// }
 
-void audio_id3data(const char *info)
-{
-    Serial.print("[Audio2 ID3] ");
-    Serial.println(info);
-}
+// void audio_id3data(const char *info)
+// {
+//     Serial.print("[Audio2 ID3] ");
+//     Serial.println(info);
+// }
 
-void audio_bitrate(const char *info)
-{
-    Serial.print("[Audio2 bitrate] ");
-    Serial.println(info);
-}
+// void audio_bitrate(const char *info)
+// {
+//     Serial.print("[Audio2 bitrate] ");
+//     Serial.println(info);
+// }
 
-void audio_lasthost(const char *info)
-{
-    Serial.print("[Audio2 last host] ");
-    Serial.println(info);
-}
+// void audio_lasthost(const char *info)
+// {
+//     Serial.print("[Audio2 last host] ");
+//     Serial.println(info);
+// }
 
-void audio_eof_speech(const char *info)
-{
-    Serial.print("[Audio2 TTS finished] ");
-    Serial.println(info);
-}
+// void audio_eof_speech(const char *info)
+// {
+//     Serial.print("[Audio2 TTS finished] ");
+//     Serial.println(info);
+// }
