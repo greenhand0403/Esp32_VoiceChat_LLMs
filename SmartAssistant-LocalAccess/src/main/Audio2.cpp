@@ -12,7 +12,7 @@
 #include "mp3_decoder/mp3_decoder.h"
 // 百度语音合成API的access_token
 static const char *BAIDU_ACCESS_TOKEN =
-    "24.3185733ff996479b7c9a69c2c188721b.2592000.1788508968.282335-124091182";
+    "24.3185733ff996479b7c9a69c2c188721b.2592000.1788508968.282335-";
 // 自定义的cuid
 static const char *BAIDU_CUID =
     "esp32_voice_001";

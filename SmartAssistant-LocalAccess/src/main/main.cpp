@@ -17,14 +17,16 @@ using namespace websockets;
 #define led2 18
 #define led1 19
 const char *wifiData[][2] = {
-    {"jzai", "111222333"},
-    // {"ChinaNet-ChuT", "p2nqghe7"}, // 替换为自己常用的wifi名和密码
+    // {"jzai", "111222333"},
+    {"ChinaNet-Chu", "p2nqghe7"}, // 替换为自己常用的wifi名和密码
     // 继续添加需要的 Wi-Fi 名称和密码
 };
+// 配网模式标志
+bool provisioningMode = false;
 
 String APPID = "36513556"; // 自己的星火大模型账号参数
 String APIKey = "1aa1f81d4ec99f93f721cfdea043b7fe";
-String APISecret = "YzdlOTgxOTE4MzBiZGQyM2I0NWYwZDdj";
+String APISecret = "YzdlOTgxOTE4MzBiZGQyM2I0NWY";
 
 bool ledstatus = true;
 bool startPlay = false;
@@ -543,6 +545,56 @@ void wifiConnect(const char *wifiData[][2], int numNetworks)
         }
     }
 }
+// 读取 NVS + 连接wifi 
+bool connectSavedWiFi()
+{
+    preferences.begin("wifi", true);
+
+    String savedSSID = preferences.getString("ssid", "");
+    String savedPassword = preferences.getString("password", "");
+
+    preferences.end();
+
+    if (savedSSID.length() == 0)
+    {
+        Serial.println("No saved WiFi config.");
+        return false;
+    }
+
+    Serial.print("Connecting to saved WiFi: ");
+    Serial.println(savedSSID);
+
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(savedSSID.c_str(), savedPassword.c_str());
+
+    unsigned long startTime = millis();
+
+    while (WiFi.status() != WL_CONNECTED)
+    {
+        digitalWrite(led1, ledstatus);
+        ledstatus = !ledstatus;
+
+        delay(200);
+        Serial.print(".");
+
+        if (millis() - startTime >= 10000)
+        {
+            Serial.println();
+            Serial.println("WiFi connection timeout.");
+            WiFi.disconnect();
+            return false;
+        }
+    }
+
+    Serial.println();
+    Serial.println("WiFi connected.");
+    Serial.print("IP address: ");
+    Serial.println(WiFi.localIP());
+
+    digitalWrite(led1, HIGH);
+
+    return true;
+}
 
 String getUrl(String Spark_url, String host, String path, String Date)
 {
@@ -593,36 +645,112 @@ void getTimeFromServer()
     http.end();
     // delay(50); // 可以根据实际情况调整延时时间
 }
-void testSoftAP()
+void startProvisioning()
 {
+    provisioningMode = true;
+
+    Serial.println();
+    Serial.println("Starting WiFi provisioning...");
+
+    WiFi.disconnect(true);
+    delay(100);
+
     WiFi.mode(WIFI_AP);
 
     bool result = WiFi.softAP(
         "ESP32-Voice-Setup",
         "12345678");
 
-    if (result)
+    if (!result)
     {
-        Serial.println("SoftAP started");
-        Serial.print("AP IP: ");
-        Serial.println(WiFi.softAPIP());
+        Serial.println("SoftAP start failed.");
+        return;
     }
-    else
+
+    Serial.println("SoftAP started.");
+    Serial.print("AP IP: ");
+    Serial.println(WiFi.softAPIP());
+
+    server.on("/", HTTP_GET, []()
     {
-        Serial.println("SoftAP failed");
-    }
+        const char *html =
+            "<!DOCTYPE html>"
+            "<html>"
+            "<head>"
+            "<meta charset='UTF-8'>"
+            "<title>ESP32 WiFi Setup</title>"
+            "</head>"
+            "<body>"
+            "<h2>ESP32 Voice Assistant</h2>"
+            "<p>Please configure WiFi</p>"
+            "<form action='/save' method='POST'>"
+            "SSID:<br>"
+            "<input type='text' name='ssid'><br><br>"
+            "Password:<br>"
+            "<input type='password' name='password'><br><br>"
+            "<input type='submit' value='Save and Connect'>"
+            "</form>"
+            "</body>"
+            "</html>";
+    server.send(200, "text/html; charset=utf-8", html); });
+
+    server.on("/save", HTTP_POST, []()
+              {
+        String ssid = server.arg("ssid");
+        String password = server.arg("password");
+
+        ssid.trim();
+
+        if (ssid.length() == 0)
+        {
+            server.send(
+                400,
+                "text/plain; charset=utf-8",
+                "SSID cannot be empty."
+            );
+            return;
+        }
+
+        Serial.print("New SSID: ");
+        Serial.println(ssid);
+
+        preferences.begin("wifi", false);
+
+        preferences.putString("ssid", ssid);
+        preferences.putString("password", password);
+
+        preferences.end();
+
+        server.send(
+            200,
+            "text/html; charset=utf-8",
+            "<html>"
+            "<body>"
+            "<h2>WiFi configuration saved.</h2>"
+            "<p>ESP32 will restart and connect to the new network.</p>"
+            "</body>"
+            "</html>"
+        );
+
+        delay(1500);
+        ESP.restart(); });
+
+    server.begin();
+
+    Serial.println("WebServer started.");
 }
 void setup()
 {
-    preferences.begin("wifi", true);
+    // 查看NVS里面保存的WiFi配置信息
+    // preferences.begin("wifi", true);
 
-    String savedSSID = preferences.getString("ssid", "");
-    String savedPassword = preferences.getString("password", "");
+    // String savedSSID = preferences.getString("ssid", "");
+    // String savedPassword = preferences.getString("password", "");
 
-    preferences.end();
+    // preferences.end();
 
-    Serial.println("Saved WiFi:");
-    Serial.println(savedSSID);
+    // Serial.println("Saved WiFi:");
+    // Serial.println(savedSSID);
 
     // String Date = "Fri, 22 Mar 2024 03:35:56 GMT";
     Serial.begin(115200);
@@ -633,10 +761,25 @@ void setup()
     pinMode(led1, OUTPUT);
     pinMode(led2, OUTPUT);
     pinMode(led3, OUTPUT);
-    audio1.init();
+    //
+    // 第一步：WiFi
+    //
+    if (!connectSavedWiFi())
+    {
+        startProvisioning();
 
-    int numNetworks = sizeof(wifiData) / sizeof(wifiData[0]);
-    wifiConnect(wifiData, numNetworks);
+        // 配网状态下，不初始化语音业务
+        return;
+    }
+
+    //
+    // 第二步：只有 WiFi 成功后
+    // 才初始化语音助手
+    //
+    audio1.init();
+    // 直接连接WiFi的逻辑
+    // int numNetworks = sizeof(wifiData) / sizeof(wifiData[0]);
+    // wifiConnect(wifiData, numNetworks);
 
     getTimeFromServer();
 
@@ -649,18 +792,17 @@ void setup()
     urlTime = millis();
 
     ///////////////////////////////////
-
-    testSoftAP();
-    server.on("/", []()
-              { server.send(200, "text/plain", "hello"); });
-
-    server.begin();
 }
 
 void loop()
 {
-    server.handleClient();
-    
+    if (provisioningMode)
+    {
+        server.handleClient();
+        delay(2);
+        return;
+    }
+
     webSocketClient.poll();
     webSocketClient1.poll();
     // delay(10);
