@@ -125,6 +125,7 @@ public:
     void setBufsize(int rambuf_sz, int psrambuf_sz);
     bool connecttohost(const char *host, const char *user = "", const char *pwd = "");
     bool connecttospeech(const char *speech, const char *lang);
+    void setBaiduAccessToken(const char *token);
     bool connecttoFS(fs::FS &fs, const char *path, int32_t resumeFilePos = -1);
     bool connecttoSD(const char *path, int32_t resumeFilePos = -1);
     bool setFileLoop(bool input); // TEST loop
@@ -174,7 +175,7 @@ private:
 #define ESP_ARDUINO_VERSION_MINOR 0
 #define ESP_ARDUINO_VERSION_PATCH 0
 #endif
-
+    String m_baiduAccessToken;
     void UTF8toASCII(char *str);
     bool latinToUTF8(char *buff, size_t bufflen);
     void setDefaults(); // free buffers and set defaults

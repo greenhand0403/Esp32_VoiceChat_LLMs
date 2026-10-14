@@ -24,9 +24,18 @@ const char *wifiData[][2] = {
 // 配网模式标志
 bool provisioningMode = false;
 
-String APPID = "36513556"; // 自己的星火大模型账号参数
-String APIKey = "1aa1f81d4ec99f93f721cfdea043b7fe";
-String APISecret = "YzdlOTgxOTE4MzBiZGQyM2I0NWY";
+String APPID = ""; // 自己的星火大模型账号参数
+String APIKey = "";
+String APISecret = "";
+
+// String xfyunAppID = "";
+// String xfyunAPIKey = "";
+// String xfyunAPISecret = "";
+
+String baiduAppID = "";
+String baiduAPIKey = "";
+String baiduSecret = "";
+String baiduAccessToken = "";
 
 bool ledstatus = true;
 bool startPlay = false;
@@ -176,7 +185,7 @@ void onEventsCallback(WebsocketsEvent event, String data)
     if (event == WebsocketsEvent::ConnectionOpened)
     {
         Serial.println("Send message to server0!");
-        DynamicJsonDocument jsonData = gen_params(appId1, domain1);
+        DynamicJsonDocument jsonData = gen_params(APPID.c_str(), domain1);
         String jsonString;
         serializeJson(jsonData, jsonString);
         Serial.println(jsonString);
@@ -359,7 +368,7 @@ void onEventsCallback1(WebsocketsEvent event, String data)
                 j++;
 
                 JsonObject common = doc.createNestedObject("common");
-                common["app_id"] = appId1;
+                common["app_id"] = APPID.c_str();
 
                 JsonObject business = doc.createNestedObject("business");
                 business["domain"] = "iat";
@@ -628,7 +637,8 @@ String getUrl(String Spark_url, String host, String path, String Date)
     String authorization_origin = "api_key=\"" + APIKey + "\", algorithm=\"hmac-sha256\", headers=\"host date request-line\", signature=\"" + signature_sha_base64 + "\"";
     String authorization = base64::encode(authorization_origin);
     String url = Spark_url + '?' + "authorization=" + authorization + "&date=" + Date + "&host=" + host;
-    Serial.println(url);
+    // 打印完整的签名鉴权 URL
+    // Serial.println(url);
     return url;
 }
 
@@ -672,34 +682,79 @@ void startProvisioning()
     Serial.println(WiFi.softAPIP());
 
     server.on("/", HTTP_GET, []()
-    {
+              {
         const char *html =
             "<!DOCTYPE html>"
             "<html>"
             "<head>"
             "<meta charset='UTF-8'>"
-            "<title>ESP32 WiFi Setup</title>"
+            "<title>ESP32 Voice Assistant Setup</title>"
             "</head>"
+
             "<body>"
+
             "<h2>ESP32 Voice Assistant</h2>"
-            "<p>Please configure WiFi</p>"
+
+            "<h3>WiFi</h3>"
             "<form action='/save' method='POST'>"
+
             "SSID:<br>"
             "<input type='text' name='ssid'><br><br>"
+
             "Password:<br>"
             "<input type='password' name='password'><br><br>"
-            "<input type='submit' value='Save and Connect'>"
+
+            "<h3>百度智能云控制台</h3>"
+
+            "APPID:<br>"
+            "<input type='text' name='bd_appid'><br><br>"
+
+            "API Key:<br>"
+            "<input type='text' name='bd_apikey'><br><br>"
+
+            "Secret Key:<br>"
+            "<input type='text' name='bd_secret'><br><br>"
+
+            "<h3>讯飞开放平台</h3>"
+
+            "APPID:<br>"
+            "<input type='text' name='xf_appid'><br><br>"
+
+            "API Key:<br>"
+            "<input type='text' name='xf_apikey'><br><br>"
+
+            "API Secret:<br>"
+            "<input type='text' name='xf_secret'><br><br>"
+
+            "<input type='submit' value='Save Configuration'>"
+
             "</form>"
             "</body>"
             "</html>";
     server.send(200, "text/html; charset=utf-8", html); });
 
     server.on("/save", HTTP_POST, []()
-              {
+    {
         String ssid = server.arg("ssid");
         String password = server.arg("password");
 
+        String baiduAppID = server.arg("bd_appid");
+        String baiduAPIKey = server.arg("bd_apikey");
+        String baiduSecret = server.arg("bd_secret");
+
+        String xfyunAppID = server.arg("xf_appid");
+        String xfyunAPIKey = server.arg("xf_apikey");
+        String xfyunSecret = server.arg("xf_secret");
+
+        xfyunAppID.trim();
+        xfyunAPIKey.trim();
+        xfyunSecret.trim();
+
         ssid.trim();
+
+        baiduAppID.trim();
+        baiduAPIKey.trim();
+        baiduSecret.trim();
 
         if (ssid.length() == 0)
         {
@@ -718,6 +773,14 @@ void startProvisioning()
 
         preferences.putString("ssid", ssid);
         preferences.putString("password", password);
+
+        preferences.putString("bd_appid", baiduAppID);
+        preferences.putString("bd_apikey", baiduAPIKey);
+        preferences.putString("bd_secret", baiduSecret);
+
+        preferences.putString("xf_appid", xfyunAppID);
+        preferences.putString("xf_apikey", xfyunAPIKey);
+        preferences.putString("xf_secret", xfyunSecret);
 
         preferences.end();
 
@@ -738,6 +801,161 @@ void startProvisioning()
     server.begin();
 
     Serial.println("WebServer started.");
+}
+bool loadBaiduConfig()
+{
+    preferences.begin("wifi", true);
+
+    baiduAppID = preferences.getString("bd_appid", "");
+    baiduAPIKey = preferences.getString("bd_apikey", "");
+    baiduSecret = preferences.getString("bd_secret", "");
+
+    preferences.end();
+
+    if (baiduAPIKey.length() == 0 ||
+        baiduSecret.length() == 0)
+    {
+        Serial.println("No Baidu API configuration.");
+        return false;
+    }
+
+    Serial.println("Baidu API configuration loaded.");
+
+    Serial.print("Baidu APPID: ");
+    Serial.println(baiduAppID);
+
+    // 不要打印 Secret
+    return true;
+}
+bool getBaiduAccessToken()
+{
+    if (baiduAPIKey.length() == 0 ||
+        baiduSecret.length() == 0)
+    {
+        Serial.println("Baidu API Key / Secret Key missing.");
+        return false;
+    }
+
+    WiFiClientSecure client;
+    client.setInsecure();
+
+    HTTPClient http;
+
+    String tokenUrl =
+        "https://aip.baidubce.com/oauth/2.0/token"
+        "?grant_type=client_credentials"
+        "&client_id=" +
+        baiduAPIKey +
+        "&client_secret=" + baiduSecret;
+
+    Serial.println("Getting Baidu access token...");
+
+    if (!http.begin(client, tokenUrl))
+    {
+        Serial.println("Baidu token HTTP begin failed.");
+        return false;
+    }
+
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("Accept", "application/json");
+
+    int httpCode = http.POST("");
+
+    if (httpCode <= 0)
+    {
+        Serial.print("Baidu token request failed: ");
+        Serial.println(httpCode);
+
+        http.end();
+        return false;
+    }
+
+    String response = http.getString();
+
+    Serial.print("Baidu token HTTP code: ");
+    Serial.println(httpCode);
+
+    DynamicJsonDocument json(2048);
+
+    DeserializationError error =
+        deserializeJson(json, response);
+
+    if (error)
+    {
+        Serial.print("Baidu token JSON parse failed: ");
+        Serial.println(error.c_str());
+
+        Serial.println(response);
+
+        http.end();
+        return false;
+    }
+
+    if (!json.containsKey("access_token"))
+    {
+        Serial.println("Baidu access_token not found.");
+
+        if (json.containsKey("error"))
+        {
+            Serial.print("Error: ");
+            Serial.println(json["error"].as<String>());
+        }
+
+        if (json.containsKey("error_description"))
+        {
+            Serial.print("Description: ");
+            Serial.println(
+                json["error_description"].as<String>());
+        }
+
+        http.end();
+        return false;
+    }
+
+    baiduAccessToken =
+        json["access_token"].as<String>();
+
+    int expiresIn =
+        json["expires_in"] | 0;
+
+    Serial.println("Baidu access token obtained.");
+
+    Serial.print("expires_in: ");
+    Serial.println(expiresIn);
+
+    // 不建议完整打印 token
+    Serial.print("Token length: ");
+    Serial.println(baiduAccessToken.length());
+
+    http.end();
+
+    return true;
+}
+bool loadXfyunConfig()
+{
+    preferences.begin("wifi", true);
+
+    APPID = preferences.getString("xf_appid", "");
+    APIKey = preferences.getString("xf_apikey", "");
+    APISecret = preferences.getString("xf_secret", "");
+
+    preferences.end();
+
+    if (APPID.length() == 0 ||
+        APIKey.length() == 0 ||
+        APISecret.length() == 0)
+    {
+        Serial.println("No iFlytek API configuration.");
+        return false;
+    }
+
+    Serial.println("iFlytek API configuration loaded.");
+
+    Serial.print("APPID: ");
+    Serial.println(APPID);
+
+    // 不打印 APIKey / APISecret
+    return true;
 }
 void setup()
 {
@@ -780,6 +998,29 @@ void setup()
     // 直接连接WiFi的逻辑
     // int numNetworks = sizeof(wifiData) / sizeof(wifiData[0]);
     // wifiConnect(wifiData, numNetworks);
+
+    // 获取百度语音识别的token
+    if (loadBaiduConfig())
+    {
+        if (getBaiduAccessToken())
+        {
+            audio2.setBaiduAccessToken(
+                baiduAccessToken.c_str());
+
+            Serial.println(
+                "Baidu TTS token ready.");
+        }
+        else
+        {
+            Serial.println(
+                "Baidu token acquisition failed.");
+        }
+    }
+
+    if (!loadXfyunConfig())
+    {
+        Serial.println("iFlytek configuration missing.");
+    }
 
     getTimeFromServer();
 

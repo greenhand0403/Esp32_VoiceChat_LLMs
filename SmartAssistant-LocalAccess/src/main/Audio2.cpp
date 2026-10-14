@@ -10,9 +10,9 @@
  */
 #include "Audio2.h"
 #include "mp3_decoder/mp3_decoder.h"
-// 百度语音合成API的access_token
-static const char *BAIDU_ACCESS_TOKEN =
-    "24.3185733ff996479b7c9a69c2c188721b.2592000.1788508968.282335-";
+// 百度语音合成API的access_token，改为在配置WiFi时输入apikey然后重新获取token
+// static const char *BAIDU_ACCESS_TOKEN =
+    // "24.3185733ff996479b7c9a69c2c188721b.2592000.1788508968.282335-";
 // 自定义的cuid
 static const char *BAIDU_CUID =
     "esp32_voice_001";
@@ -916,14 +916,22 @@ bool Audio2::connecttospeech(const char *speech, const char *lang)
     urlencode(speechBuff, speechBuffLen);
     // ctp = 1 &lan = zh &spd = 5 &pit = 5 &vol = 5 &per = 1 &aue = 3 ";
 
-    char resp[strlen(speechBuff) + 200] = "";
+    char resp[strlen(speechBuff) + 400] = "";
     strcat(resp, "tex=");
     strcat(resp, speechBuff);
     // strcat(resp, "&tok=25.8115243c95c51b21b338b7979200a758.315360000.2012692531.282335-41099492&");
     // strcat(resp, "cuid=MNOSvF72O7JZ2KrqZAnIEbY4KBn3repX&");
 
+    if (m_baiduAccessToken.length() == 0)
+    {
+        log_e("Baidu access token is empty");
+        free(speechBuff);
+        xSemaphoreGiveRecursive(mutex_audio);
+        return false;
+    }
+
     strcat(resp, "&tok=");
-    strcat(resp, BAIDU_ACCESS_TOKEN);
+    strcat(resp, m_baiduAccessToken.c_str());
 
     strcat(resp, "&cuid=");
     strcat(resp, BAIDU_CUID);
@@ -970,6 +978,17 @@ bool Audio2::connecttospeech(const char *speech, const char *lang)
     setDatamode(HTTP_RESPONSE_HEADER);
     xSemaphoreGiveRecursive(mutex_audio);
     return true;
+}
+void Audio2::setBaiduAccessToken(const char *token)
+{
+    if (token)
+    {
+        m_baiduAccessToken = token;
+    }
+    else
+    {
+        m_baiduAccessToken = "";
+    }
 }
 //---------------------------------------------------------------------------------------------------------------------
 void Audio2::urlencode(char *buff, uint16_t buffLen, bool spacesOnly)
