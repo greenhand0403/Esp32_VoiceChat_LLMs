@@ -23,6 +23,8 @@ const char *wifiData[][2] = {
 };
 // 配网模式标志
 bool provisioningMode = false;
+bool pendingMusicPlay = false;
+String pendingMusicURL = "";
 
 String APPID = ""; // 自己的星火大模型账号参数
 String APIKey = "";
@@ -276,10 +278,14 @@ void onMessageCallback1(WebsocketsMessage message)
                     {
                         askquestion = askquestion.substring(0, askquestion.length() - 1);
                     }
-                    String audioStreamURL = "http://192.168.0.1/mp3/" + askquestion + ".mp3";
-                    Serial.println(audioStreamURL.c_str());
-                    audio2.connecttohost(audioStreamURL.c_str());
+                    // String audioStreamURL = "http://192.168.0.1/mp3/" + askquestion + ".mp3";
+                    // Serial.println(audioStreamURL.c_str());
+                    // audio2.connecttohost(audioStreamURL.c_str());
                     mainStatus = 0;
+                    // 改到loop里面去连接，远程服务器无法播放
+                    pendingMusicURL = "https://music.greed03.ccwu.cc/" + askquestion + ".mp3";
+                    // pendingMusicURL = "http://192.168.8.180:8000/" + askquestion + ".mp3";
+                    pendingMusicPlay = true;
                 }
                 else
                 {
@@ -1023,7 +1029,8 @@ void setup()
     }
 
     getTimeFromServer();
-
+    // 限制缓冲区大小，好像没有达到优化效果
+    // audio2.setBufsize(10000, -1);
     audio2.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
     audio2.setVolume(100);//还是很小声 20260806
 
@@ -1051,7 +1058,17 @@ void loop()
     {
         voicePlay();
     }
+    if (pendingMusicPlay)
+    {
 
+        pendingMusicPlay = false;
+
+        Serial.println("Start pending music:");
+
+        Serial.println(pendingMusicURL);
+
+        audio2.connecttohost(pendingMusicURL.c_str());
+    }
     audio2.loop();
 
     if (audio2.isplaying == 1)

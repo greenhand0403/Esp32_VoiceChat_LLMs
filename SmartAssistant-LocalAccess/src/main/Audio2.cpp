@@ -468,7 +468,68 @@ void Audio2::setConnectionTimeout(uint16_t timeout_ms, uint16_t timeout_ms_ssl)
     if (timeout_ms_ssl)
         m_timeout_ms_ssl = timeout_ms_ssl;
 }
+static void urlEncodePath(const char *src, char *dst, size_t dstSize)
+{
 
+    const char *hex = "0123456789ABCDEF";
+
+    size_t j = 0;
+
+    for (size_t i = 0; src[i] != '\0'; i++)
+
+    {
+
+        uint8_t c = (uint8_t)src[i];
+
+        bool safe =
+
+            (c >= 'a' && c <= 'z') ||
+
+            (c >= 'A' && c <= 'Z') ||
+
+            (c >= '0' && c <= '9') ||
+
+            c == '/' ||
+
+            c == '.' ||
+
+            c == '-' ||
+
+            c == '_' ||
+
+            c == '~' ||
+
+            c == '%';
+
+        if (safe)
+
+        {
+
+            if (j + 1 >= dstSize)
+
+                break;
+
+            dst[j++] = (char)c;
+        }
+
+        else
+
+        {
+
+            if (j + 3 >= dstSize)
+
+                break;
+
+            dst[j++] = '%';
+
+            dst[j++] = hex[(c >> 4) & 0x0F];
+
+            dst[j++] = hex[c & 0x0F];
+        }
+    }
+
+    dst[j] = '\0';
+}
 //---------------------------------------------------------------------------------------------------------------------
 bool Audio2::connecttohost(const char *host, const char *user, const char *pwd)
 {
@@ -531,10 +592,26 @@ bool Audio2::connecttohost(const char *host, const char *user, const char *pwd)
         hostwoext = (char *)malloc(pos_slash + 1);
         memcpy(hostwoext, h_host, pos_slash);
         hostwoext[pos_slash] = '\0';
-        uint16_t extLen = urlencode_expected_len(h_host + pos_slash);
-        extension = (char *)malloc(extLen + 20);
-        memcpy(extension, h_host + pos_slash, extLen);
-        urlencode(extension, extLen, true);
+        // uint16_t extLen = urlencode_expected_len(h_host + pos_slash);
+        // extension = (char *)malloc(extLen + 20);
+        // memcpy(extension, h_host + pos_slash, extLen);
+        // urlencode(extension, extLen, true);
+        const char *rawPath = h_host + pos_slash;
+        size_t rawLen = strlen(rawPath);
+        // 最坏情况：每个 UTF-8 byte 都变成 %XX
+        size_t extLen = rawLen * 3 + 1;
+        extension = (char *)malloc(extLen);
+
+        if (!extension)
+        {
+            free(hostwoext);
+            free(h_host);
+            free(l_host);
+            xSemaphoreGiveRecursive(mutex_audio);
+            return false;
+        }
+
+        urlEncodePath(rawPath, extension, extLen);
     }
     else
     { // url has no extension
@@ -3831,7 +3908,18 @@ void Audio2::processWebFile()
     } // guard
 
     uint32_t availableBytes = _client->available(); // available from stream
+    // 打印调试信息
+    // static uint32_t lastPrint = 0;
+    // if (millis() - lastPrint >= 1000)
+    // {
 
+    //     lastPrint = millis();
+    //     Serial.printf(
+    //         "NET available=%u, buffer=%u, free=%u\n",
+    //         availableBytes,
+    //         InBuff.bufferFilled(),
+    //         InBuff.freeSpace());
+    // }
     // chunked data tramsfer - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if (m_f_chunked)
     {
