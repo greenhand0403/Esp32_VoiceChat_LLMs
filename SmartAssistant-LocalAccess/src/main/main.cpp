@@ -9,7 +9,11 @@
 #include <ArduinoWebsockets.h>
 #include <Preferences.h>
 #include <WebServer.h>
+#include <HTTPUpdate.h>
+#include <esp_ota_ops.h>
+#include <esp_heap_caps.h>
 using namespace websockets;
+#define FW_VERSION "2.0.1"
 
 #define key 0
 #define ADC 32
@@ -38,7 +42,9 @@ String baiduAppID = "";
 String baiduAPIKey = "";
 String baiduSecret = "";
 String baiduAccessToken = "";
-
+const char *OTA_URL = "https://music.greed03.ccwu.cc/firmware.bin";
+const char *MUSIC_URL = "https://music.greed03.ccwu.cc/";
+const char *VERSION_URL = "https://music.greed03.ccwu.cc/version.txt";
 bool ledstatus = true;
 bool startPlay = false;
 bool lastsetence = false;
@@ -48,7 +54,7 @@ unsigned long pushTime = 0;
 int mainStatus = 0;
 int receiveFrame = 0;
 int noise = 50;
-HTTPClient https;
+// HTTPClient https;
 
 hw_timer_t *timer = NULL;
 
@@ -56,7 +62,7 @@ uint8_t adc_start_flag = 0;
 uint8_t adc_complete_flag = 0;
 
 Audio1 audio1;
-Audio2 audio2(false, 3, I2S_NUM_1);
+Audio2 audio2(false, 3, I2S_NUM_1); // 构造时可能申请音频缓冲区
 
 #define I2S_DOUT 25 // MAX98357A DIN
 #define I2S_BCLK 27 // BCLK
@@ -283,7 +289,7 @@ void onMessageCallback1(WebsocketsMessage message)
                     // audio2.connecttohost(audioStreamURL.c_str());
                     mainStatus = 0;
                     // 改到loop里面去连接，远程服务器无法播放
-                    pendingMusicURL = "https://music.greed03.ccwu.cc/" + askquestion + ".mp3";
+                    pendingMusicURL = MUSIC_URL + askquestion + ".mp3";
                     // pendingMusicURL = "http://192.168.8.180:8000/" + askquestion + ".mp3";
                     pendingMusicPlay = true;
                 }
@@ -963,6 +969,225 @@ bool loadXfyunConfig()
     // 不打印 APIKey / APISecret
     return true;
 }
+
+void printHeapInfo(const char *tag)
+{
+    Serial.printf(
+        "[HEAP] %s: free=%u, largest=%u, min=%u\n",
+        tag,
+        ESP.getFreeHeap(),
+        heap_caps_get_largest_free_block(
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+        ESP.getMinFreeHeap());
+}
+
+void printFirmwareInfo()
+{
+    const esp_partition_t *running =
+        esp_ota_get_running_partition();
+
+    Serial.printf(
+        "\nFirmware Version: %s\n",
+        FW_VERSION);
+
+    Serial.printf(
+        "Running partition: %s\n",
+        running ? running->label : "unknown");
+}
+
+bool parseVersion(const String &v,
+                  int &major, int &minor, int &patch)
+{
+    char extra;
+    return sscanf(v.c_str(), "%d.%d.%d%c",
+                  &major, &minor, &patch, &extra) == 3 &&
+           major >= 0 && minor >= 0 && patch >= 0;
+}
+
+int compareVersion(const String &local,
+                   const String &remote)
+{
+    int a, b, c, x, y, z;
+
+    if (!parseVersion(local, a, b, c) ||
+        !parseVersion(remote, x, y, z))
+        return -2; // 格式错误
+
+    if (x != a)
+        return x > a ? 1 : -1;
+    if (y != b)
+        return y > b ? 1 : -1;
+    if (z != c)
+        return z > c ? 1 : -1;
+
+    return 0;
+}
+
+void startOTA(bool stopBusiness = true)
+{
+    if (WiFi.status() != WL_CONNECTED)
+    {
+        Serial.println("[OTA] WiFi disconnected");
+        return;
+    }
+
+    Serial.println("[OTA] Starting update...");
+
+    // 停止现有音频播放和网络会话
+    if (stopBusiness)
+    {
+        audio2.stopSong();
+        webSocketClient.close();
+        webSocketClient1.close();
+    }
+    printHeapInfo("Before OTA");
+    WiFiClientSecure client;
+    // 仅用于首次 OTA 实验：跳过服务器证书验证
+    client.setInsecure();
+    // 由程序决定何时重启
+    httpUpdate.rebootOnUpdate(false);
+
+    httpUpdate.onProgress([](int current, int total)
+                          {
+    static int lastPercent = -1;
+    static uint32_t startTime = 0;
+
+    if (current == 0 || startTime == 0) {
+        startTime = millis();
+        lastPercent = -1;
+    }
+
+    if (total <= 0)
+        return;
+
+    int percent = (int)(
+        (uint64_t)current * 100 / total
+    );
+
+    int step = percent / 10;
+
+    if (step != lastPercent) {
+        lastPercent = step;
+
+        float elapsed =
+            (millis() - startTime) / 1000.0f;
+
+        Serial.printf(
+            "[OTA] %d%% | %.1f s\n",
+            percent,
+            elapsed
+        );
+    } });
+
+    t_httpUpdate_return result = httpUpdate.update(client, OTA_URL);
+
+    printHeapInfo("After HTTPUpdate");
+
+    switch (result)
+    {
+    case HTTP_UPDATE_FAILED:
+        Serial.printf(
+            "[OTA] Failed (%d): %s\n",
+            httpUpdate.getLastError(),
+            httpUpdate.getLastErrorString().c_str());
+        break;
+
+    case HTTP_UPDATE_NO_UPDATES:
+        Serial.println("[OTA] No update");
+        break;
+
+    case HTTP_UPDATE_OK:
+        Serial.println("[OTA] Success!");
+        Serial.flush();
+        delay(500);
+        ESP.restart();
+        break;
+    }
+}
+
+void checkForOTAUpdate()
+{
+    if (WiFi.status() != WL_CONNECTED)
+        return;
+
+    Serial.println("[OTA] Checking version...");
+
+    String remoteVersion;
+
+    // 限定 HTTPS 客户端生命周期
+    {
+        WiFiClientSecure client;
+        client.setInsecure(); // 仅限临时测试
+        client.setTimeout(5000);
+
+        HTTPClient http;
+        http.setTimeout(5000);
+
+        if (!http.begin(client, VERSION_URL))
+        {
+            Serial.println("[OTA] HTTP begin failed");
+            return;
+        }
+
+        int code = http.GET();
+
+        if (code != HTTP_CODE_OK)
+        {
+            Serial.printf(
+                "[OTA] Check failed: %d\n", code);
+            http.end();
+            return;
+        }
+
+        int len = http.getSize();
+
+        if (len < 0 || len > 64)
+        {
+            Serial.println(
+                "[OTA] Invalid version file size");
+            http.end();
+            return;
+        }
+
+        remoteVersion = http.getString();
+        http.end();
+
+        // 显式关闭 TLS 连接
+        client.stop();
+    }
+    // 离开作用域，HTTPClient 和
+    // WiFiClientSecure 均完成析构
+
+    remoteVersion.trim();
+
+    Serial.printf("[OTA] Local:  %s\n", FW_VERSION);
+    Serial.printf("[OTA] Remote: %s\n",
+                  remoteVersion.c_str());
+
+    int result = compareVersion(
+        FW_VERSION, remoteVersion);
+
+    if (result == 1)
+    {
+        Serial.println("[OTA] New version found!");
+
+        // 第一条 HTTPS 连接已释放
+        startOTA(false);
+    }
+    else if (result == 0)
+    {
+        Serial.println("[OTA] Already up to date.");
+    }
+    else if (result == -1)
+    {
+        Serial.println("[OTA] Remote is older.");
+    }
+    else
+    {
+        Serial.println("[OTA] Invalid version format.");
+    }
+}
+
 void setup()
 {
     // 查看NVS里面保存的WiFi配置信息
@@ -978,6 +1203,8 @@ void setup()
 
     // String Date = "Fri, 22 Mar 2024 03:35:56 GMT";
     Serial.begin(115200);
+    delay(300);
+    printFirmwareInfo();
     // pinMode(ADC,ANALOG);
     pinMode(key, INPUT_PULLUP);
     pinMode(34, INPUT_PULLUP);
@@ -995,7 +1222,8 @@ void setup()
         // 配网状态下，不初始化语音业务
         return;
     }
-
+    // WiFi 已连接，先检查 OTA 版本
+    checkForOTAUpdate();
     //
     // 第二步：只有 WiFi 成功后
     // 才初始化语音助手
@@ -1044,6 +1272,19 @@ void setup()
 
 void loop()
 {
+
+    if (Serial.available())
+    {
+        String cmd = Serial.readStringUntil('\n');
+        cmd.trim();
+
+        if (cmd == "ota")
+        {
+            startOTA();
+            return;
+        }
+    }
+
     if (provisioningMode)
     {
         server.handleClient();
