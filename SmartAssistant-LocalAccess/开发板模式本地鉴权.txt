@@ -1,9 +1,0 @@
-工程来自群友分享
-QQ群666392809 开发板模式
-原项目https://github.com/MetaWu2077/Esp32_VoiceChat_LLMs
-
-代码中需要填写自己的wifi账号密码、申请的token（百度短语音合成）、自己的API Key和Secret Key（科大讯飞）
-
-音乐播放都是用的自己的服务器，相关代码在服务器目录里。
-
-鉴权在ESP32本地进行

@@ -51,6 +51,7 @@ bool lastsetence = false;
 bool isReady = false;
 unsigned long urlTime = 0;
 unsigned long pushTime = 0;
+// 对话状态记录
 int mainStatus = 0;
 int receiveFrame = 0;
 int noise = 50;
@@ -256,9 +257,14 @@ void onMessageCallback1(WebsocketsMessage message)
 
                     if (askquestion.substring(0, 12) == "唱歌了，" or askquestion.substring(0, 12) == "唱歌啦，")
                     { // 自建音乐服务器，按照文件名查找对应歌曲
-                        String audioStreamURL = "http://192.168.0.1/mp3/" + askquestion.substring(12, askquestion.length() - 3) + ".mp3";
-                        Serial.println(audioStreamURL.c_str());
-                        audio2.connecttohost(audioStreamURL.c_str());
+                        // String audioStreamURL = "http://192.168.0.1/mp3/" + askquestion.substring(12, askquestion.length() - 3) + ".mp3";
+                        mainStatus = 0;
+                        // 改到loop里面去连接，远程服务器无法播放
+                        pendingMusicURL = MUSIC_URL + askquestion + ".mp3";
+                        // pendingMusicURL = "http://192.168.8.180:8000/" + askquestion + ".mp3";
+                        pendingMusicPlay = true;
+                        Serial.println(pendingMusicURL.c_str());
+                        audio2.connecttohost(pendingMusicURL.c_str());
                     }
                     else if (askquestion.substring(9) == "。")
                     {
@@ -268,9 +274,14 @@ void onMessageCallback1(WebsocketsMessage message)
                     }
                     else
                     {
-                        String audioStreamURL = "http://192.168.0.1/mp3/" + askquestion.substring(9, askquestion.length() - 3) + ".mp3";
-                        Serial.println(audioStreamURL.c_str());
-                        audio2.connecttohost(audioStreamURL.c_str());
+                        // String audioStreamURL = "http://192.168.0.1/mp3/" + askquestion.substring(9, askquestion.length() - 3) + ".mp3";
+                        mainStatus = 0;
+                        // 改到loop里面去连接，远程服务器无法播放
+                        pendingMusicURL = MUSIC_URL + askquestion + ".mp3";
+                        // pendingMusicURL = "http://192.168.8.180:8000/" + askquestion + ".mp3";
+                        pendingMusicPlay = true;
+                        Serial.println(pendingMusicURL.c_str());
+                        audio2.connecttohost(pendingMusicURL.c_str());
                     }
                 }
                 else if (mainStatus == 1)
@@ -566,7 +577,7 @@ void wifiConnect(const char *wifiData[][2], int numNetworks)
         }
     }
 }
-// 读取 NVS + 连接wifi 
+// 读取 NVS + 连接wifi
 bool connectSavedWiFi()
 {
     preferences.begin("wifi", true);
@@ -746,7 +757,7 @@ void startProvisioning()
     server.send(200, "text/html; charset=utf-8", html); });
 
     server.on("/save", HTTP_POST, []()
-    {
+              {
         String ssid = server.arg("ssid");
         String password = server.arg("password");
 
@@ -1049,37 +1060,44 @@ void startOTA(bool stopBusiness = true)
 
     httpUpdate.onProgress([](int current, int total)
                           {
-    static int lastPercent = -1;
-    static uint32_t startTime = 0;
+        static int lastPercent = -1;
+        static uint32_t startTime = 0;
 
-    if (current == 0 || startTime == 0) {
-        startTime = millis();
-        lastPercent = -1;
-    }
+        if (current == 0 || startTime == 0) {
+            startTime = millis();
+            lastPercent = -1;
+        }
 
-    if (total <= 0)
-        return;
+        if (total <= 0)
+            return;
 
-    int percent = (int)(
-        (uint64_t)current * 100 / total
-    );
-
-    int step = percent / 10;
-
-    if (step != lastPercent) {
-        lastPercent = step;
-
-        float elapsed =
-            (millis() - startTime) / 1000.0f;
-
-        Serial.printf(
-            "[OTA] %d%% | %.1f s\n",
-            percent,
-            elapsed
+        int percent = (int)(
+            (uint64_t)current * 100 / total
         );
-    } });
+
+        int step = percent / 10;
+
+        if (step != lastPercent) {
+            lastPercent = step;
+
+            float elapsed =
+                (millis() - startTime) / 1000.0f;
+
+            Serial.printf(
+                "[OTA] %d%% | %.1f s\n",
+                percent,
+                elapsed
+            );
+        } });
+
+    bool oldSleep = WiFi.getSleep();
+    WiFi.setSleep(false);
+
+    Serial.printf("[OTA] RSSI: %d dBm\n", WiFi.RSSI());
 
     t_httpUpdate_return result = httpUpdate.update(client, OTA_URL);
+
+    WiFi.setSleep(oldSleep);
 
     printHeapInfo("After HTTPUpdate");
 
@@ -1233,9 +1251,10 @@ void setup()
     // int numNetworks = sizeof(wifiData) / sizeof(wifiData[0]);
     // wifiConnect(wifiData, numNetworks);
 
-    // 获取百度语音识别的token
+    // 初始化语音对话功能
     if (loadBaiduConfig())
     {
+        // 获取百度语音识别的token
         if (getBaiduAccessToken())
         {
             audio2.setBaiduAccessToken(
@@ -1259,15 +1278,19 @@ void setup()
     getTimeFromServer();
     // 限制缓冲区大小，好像没有达到优化效果
     // audio2.setBufsize(10000, -1);
+
     audio2.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
-    audio2.setVolume(100);//还是很小声 20260806
+    audio2.setVolume(100); // 还是很小声 20260806
 
     // String Date = "Fri, 22 Mar 2024 03:35:56 GMT";
     url = getUrl(websockets_server, "spark-api.xf-yun.com", "/v4.0/chat", Date);
     url1 = getUrl(websockets_server1, "ws-api.xfyun.cn", "/v2/iat", Date);
     urlTime = millis();
 
-    ///////////////////////////////////
+    // 测试直接播放音乐会不会卡顿：实验①不关闭对话功能，结果还是会卡顿；实验②不初始化语音对话功能，结果还是会卡顿
+    // mainStatus = 0;
+    // pendingMusicURL = "https://music.greed03.ccwu.cc/%E8%93%9D%E8%8E%B2%E8%8A%B1.mp3";
+    // pendingMusicPlay = true;
 }
 
 void loop()
@@ -1299,6 +1322,7 @@ void loop()
     {
         voicePlay();
     }
+    // 播放服务器音乐
     if (pendingMusicPlay)
     {
 
@@ -1327,7 +1351,7 @@ void loop()
             url1 = getUrl(websockets_server1, "ws-api.xfyun.cn", "/v2/iat", Date);
         }
     }
-    
+
     if (digitalRead(key) == 0)
     {
         audio2.isplaying = 0;
