@@ -12,7 +12,7 @@
 #include "mp3_decoder/mp3_decoder.h"
 // 百度语音合成API的access_token，改为在配置WiFi时输入apikey然后重新获取token
 // static const char *BAIDU_ACCESS_TOKEN =
-    // "24.3185733ff996479b7c9a69c2c188721b.2592000.1788508968.282335-";
+// "24.3185733ff996479b7c9a69c2c188721b.2592000.1788508968.282335-";
 // 自定义的cuid
 static const char *BAIDU_CUID =
     "esp32_voice_001";
@@ -3909,17 +3909,19 @@ void Audio2::processWebFile()
 
     uint32_t availableBytes = _client->available(); // available from stream
     // 打印调试信息
-    // static uint32_t lastPrint = 0;
-    // if (millis() - lastPrint >= 1000)
-    // {
+    static uint32_t lastPrint = 0;
 
-    //     lastPrint = millis();
-    //     Serial.printf(
-    //         "NET available=%u, buffer=%u, free=%u\n",
-    //         availableBytes,
-    //         InBuff.bufferFilled(),
-    //         InBuff.freeSpace());
-    // }
+    if (millis() - lastPrint >= 500)
+    {
+        lastPrint = millis();
+
+        Serial.printf(
+            "[AUDIO] t=%lu, net=%lu, buf=%u, free=%u\n",
+            millis(),
+            (unsigned long)availableBytes,
+            (unsigned int)InBuff.bufferFilled(),
+            (unsigned int)InBuff.freeSpace());
+    }
     // chunked data tramsfer - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if (m_f_chunked)
     {
@@ -4059,6 +4061,24 @@ void Audio2::processWebFile()
         f_webFileDataComplete = true;
     }
 
+    static bool lowBuffer = false;
+
+    bool nowLow =
+        f_stream &&
+        InBuff.bufferFilled() <
+            InBuff.getMaxBlockSize();
+
+    if (nowLow && !lowBuffer)
+    {
+        Serial.printf(
+            "[BUFFER LOW] t=%lu, buf=%u, net=%lu\n",
+            millis(),
+            (unsigned int)InBuff.bufferFilled(),
+            (unsigned long)availableBytes);
+    }
+
+    lowBuffer = nowLow;
+    
     // play audio data - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if (f_stream)
     {
@@ -7218,7 +7238,8 @@ boolean Audio2::streamDetection(uint32_t bytesAvail)
         { // 5s no data?
             cnt_lost = 0;
             AUDIO_INFO("Stream lost -> try new connection");
-            connecttohost(m_lastHost);
+            // 暂时禁用自动重连
+            // connecttohost(m_lastHost);
             return true;
         }
     }

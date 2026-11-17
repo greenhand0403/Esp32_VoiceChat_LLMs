@@ -264,7 +264,6 @@ void onMessageCallback1(WebsocketsMessage message)
                         // pendingMusicURL = "http://192.168.8.180:8000/" + askquestion + ".mp3";
                         pendingMusicPlay = true;
                         Serial.println(pendingMusicURL.c_str());
-                        audio2.connecttohost(pendingMusicURL.c_str());
                     }
                     else if (askquestion.substring(9) == "。")
                     {
@@ -281,7 +280,6 @@ void onMessageCallback1(WebsocketsMessage message)
                         // pendingMusicURL = "http://192.168.8.180:8000/" + askquestion + ".mp3";
                         pendingMusicPlay = true;
                         Serial.println(pendingMusicURL.c_str());
-                        audio2.connecttohost(pendingMusicURL.c_str());
                     }
                 }
                 else if (mainStatus == 1)
@@ -1331,8 +1329,9 @@ void loop()
         Serial.println("Start pending music:");
 
         Serial.println(pendingMusicURL);
-
+        printHeapInfo("Before MP3");
         audio2.connecttohost(pendingMusicURL.c_str());
+        printHeapInfo("After MP3 Connect");
     }
     audio2.loop();
 
@@ -1352,8 +1351,12 @@ void loop()
         }
     }
 
-    if (digitalRead(key) == 0)
+    if (digitalRead(key) == LOW)
     {
+        // 先停止正在执行的音频播放
+        audio2.stopSong();
+        // TODO: 还需要完善播放停止后的网络资源回收
+        printHeapInfo("Before ASR");
         audio2.isplaying = 0;
         startPlay = false;
         isReady = false;
