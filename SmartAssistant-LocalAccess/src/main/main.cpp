@@ -60,6 +60,15 @@ int receiveFrame = 0;
 int noise = 50;
 // HTTPClient https;
 
+unsigned long ttsIdleTime = 0;
+bool ttsWasPlaying = false;
+
+bool llmResponseFinished = false;
+
+bool musicNotFound = false;
+
+int volume = 100;
+
 hw_timer_t *timer = NULL;
 
 uint8_t adc_start_flag = 0;
@@ -79,6 +88,7 @@ int getLength(JsonArray textArray);
 float calculateRMS(uint8_t *buffer, int bufferSize);
 void ConnServer();
 void ConnServer1();
+bool getBaiduAccessToken();
 
 DynamicJsonDocument doc(4000);
 JsonArray text = doc.to<JsonArray>();
@@ -105,6 +115,51 @@ int loopcount = 0;
 
 Preferences preferences;
 WebServer server(80);
+
+int findSafeSplit(const String &s, int maxBytes)
+{
+    const char *marks[] = {
+        "。", "！", "？",
+        "；", "\n",
+        "，", ",", "."};
+
+    int bestPos = -1;
+    int bestLen = 0;
+
+    // 优先在 maxBytes 范围内找完整标点
+    for (int m = 0; m < sizeof(marks) / sizeof(marks[0]); m++)
+    {
+        int markLen = strlen(marks[m]);
+        int pos = s.indexOf(marks[m]);
+
+        while (pos >= 0 && pos < maxBytes)
+        {
+            if (pos + markLen > bestPos + bestLen)
+            {
+                bestPos = pos;
+                bestLen = markLen;
+            }
+
+            pos = s.indexOf(marks[m], pos + markLen);
+        }
+    }
+
+    if (bestPos >= 0)
+        return bestPos + bestLen;
+
+    // 找不到标点：退到 UTF-8 字符边界
+    int cut = min(maxBytes, (int)s.length());
+
+    while (cut > 0 &&
+           cut < s.length() &&
+           (((uint8_t)s[cut] & 0xC0) == 0x80))
+    {
+        cut--;
+    }
+
+    return cut;
+}
+
 void onMessageCallback(WebsocketsMessage message)
 {
     StaticJsonDocument<4096> jsonDocument;
@@ -131,56 +186,33 @@ void onMessageCallback(WebsocketsMessage message)
             Serial.println(content);
             Answer += content;
             String answer = "";
-            if (Answer.length() >= 120 && (audio2.isplaying == 0))
+            if (Answer.length() >= 120 && audio2.isplaying == 0)
             {
-                String subAnswer = Answer.substring(0, 120);
-                Serial.print("subAnswer:");
-                Serial.println(subAnswer);
-                int lastPeriodIndex = subAnswer.lastIndexOf("。");
+                int splitPos = findSafeSplit(Answer, 120);
 
-                if (lastPeriodIndex != -1)
+                if (splitPos > 0)
                 {
-                    answer = Answer.substring(0, lastPeriodIndex + 1);
+                    String answer = Answer.substring(0, splitPos);
+                    Answer = Answer.substring(splitPos);
+
+                    Serial.print("[TTS SPLIT] bytes=");
+                    Serial.println(answer.length());
+
                     Serial.print("answer: ");
                     Serial.println(answer);
-                    Answer = Answer.substring(lastPeriodIndex + 2);
-                    Serial.print("Answer: ");
+
+                    Serial.print("remain: ");
                     Serial.println(Answer);
+
                     audio2.connecttospeech(answer.c_str(), "zh");
+
+                    startPlay = true;
                 }
-                else
-                {
-                    const char *chinesePunctuation = "？，：；,.";
-
-                    int lastChineseSentenceIndex = -1;
-
-                    for (int i = 0; i < Answer.length(); ++i)
-                    {
-                        char currentChar = Answer.charAt(i);
-
-                        if (strchr(chinesePunctuation, currentChar) != NULL)
-                        {
-                            lastChineseSentenceIndex = i;
-                        }
-                    }
-                    if (lastChineseSentenceIndex != -1)
-                    {
-                        answer = Answer.substring(0, lastChineseSentenceIndex + 1);
-                        audio2.connecttospeech(answer.c_str(), "zh");
-                        Answer = Answer.substring(lastChineseSentenceIndex + 2);
-                    }
-                    else
-                    {
-                        answer = Answer.substring(0, 120);
-                        audio2.connecttospeech(answer.c_str(), "zh");
-                        Answer = Answer.substring(120 + 1);
-                    }
-                }
-                startPlay = true;
             }
 
             if (status == 2)
             {
+                llmResponseFinished = true;
                 getText("assistant", Answer);
                 if (Answer.length() <= 80 && (audio2.isplaying == 0))
                 {
@@ -206,6 +238,14 @@ void onEventsCallback(WebsocketsEvent event, String data)
     else if (event == WebsocketsEvent::ConnectionClosed)
     {
         Serial.println("Connnection0 Closed");
+        if (!llmResponseFinished)
+        {
+            Serial.println(
+                "[LLM ERROR] WebSocket closed before status=2!");
+        }
+
+        Serial.print("[LLM CLOSE DATA] ");
+        Serial.println(data);
     }
     else if (event == WebsocketsEvent::GotPing)
     {
@@ -255,34 +295,59 @@ void onMessageCallback1(WebsocketsMessage message)
                     askquestion = "sorry, i can't hear you";
                     audio2.connecttospeech(askquestion.c_str(), "zh");
                 }
-                else if (askquestion.substring(0, 9) == "唱歌了" or askquestion.substring(0, 9) == "唱歌啦")
+                else if (askquestion.startsWith("唱歌了") ||
+                         askquestion.startsWith("唱歌啦"))
                 {
+                    String songName;
 
-                    if (askquestion.substring(0, 12) == "唱歌了，" or askquestion.substring(0, 12) == "唱歌啦，")
-                    { // 自建音乐服务器，按照文件名查找对应歌曲
-                        // String audioStreamURL = "http://192.168.0.1/mp3/" + askquestion.substring(12, askquestion.length() - 3) + ".mp3";
-                        mainStatus = 0;
-                        // 改到loop里面去连接，远程服务器无法播放
-                        pendingMusicURL = MUSIC_URL + askquestion + ".mp3";
-                        // pendingMusicURL = "http://192.168.8.180:8000/" + askquestion + ".mp3";
-                        pendingMusicPlay = true;
-                        Serial.println(pendingMusicURL.c_str());
-                    }
-                    else if (askquestion.substring(9) == "。")
+                    if (askquestion.startsWith("唱歌了"))
+                        songName = askquestion.substring(String("唱歌了").length());
+                    else
+                        songName = askquestion.substring(String("唱歌啦").length());
+
+                    songName.trim();
+
+                    // 去掉命令和歌名之间可能存在的逗号
+                    if (songName.startsWith("，"))
+                        songName = songName.substring(String("，").length());
+                    else if (songName.startsWith(","))
+                        songName = songName.substring(1);
+
+                    songName.trim();
+
+                    // 去掉 ASR 自动补在结尾的标点
+                    if (songName.endsWith("。"))
+                        songName.remove(songName.length() - String("。").length());
+                    else if (songName.endsWith("！") || songName.endsWith("？"))
+                        songName.remove(songName.length() - 3);
+                    else if (songName.endsWith(".") ||
+                             songName.endsWith("!") ||
+                             songName.endsWith("?"))
+                        songName.remove(songName.length() - 1);
+
+                    songName.trim();
+
+                    if (songName.length() == 0)
                     {
-                        askquestion = "好啊, 你想听什么歌？";
+                        // 用户只说了“唱歌了”
+                        askquestion = "好啊，你想听什么歌？";
                         mainStatus = 1;
                         audio2.connecttospeech(askquestion.c_str(), "zh");
                     }
                     else
                     {
-                        // String audioStreamURL = "http://192.168.0.1/mp3/" + askquestion.substring(9, askquestion.length() - 3) + ".mp3";
                         mainStatus = 0;
-                        // 改到loop里面去连接，远程服务器无法播放
-                        pendingMusicURL = MUSIC_URL + askquestion + ".mp3";
-                        // pendingMusicURL = "http://192.168.8.180:8000/" + askquestion + ".mp3";
+
+                        pendingMusicURL =
+                            MUSIC_URL + songName + ".mp3";
+
                         pendingMusicPlay = true;
-                        Serial.println(pendingMusicURL.c_str());
+
+                        Serial.print("[MUSIC] songName: ");
+                        Serial.println(songName);
+
+                        Serial.print("[MUSIC] URL: ");
+                        Serial.println(pendingMusicURL);
                     }
                 }
                 else if (mainStatus == 1)
@@ -313,6 +378,7 @@ void onMessageCallback1(WebsocketsMessage message)
                     Answer = "";
                     lastsetence = false;
                     isReady = true;
+                    llmResponseFinished = false;
                     ConnServer();
                 }
             }
@@ -570,75 +636,65 @@ void ConnServer1()
         Serial.println("Failed to connect to server1!");
     }
 }
+bool safeTTS(const String &text)
+{
+    // token 不存在，先尝试重新获取一次
+    if (baiduAccessToken.length() == 0)
+    {
+        Serial.println("[TTS] Token missing, refreshing...");
 
+        if (!getBaiduAccessToken())
+        {
+            Serial.println("[TTS] Token refresh failed");
+            return false;
+        }
+
+        audio2.setBaiduAccessToken(
+            baiduAccessToken.c_str());
+
+        Serial.println("[TTS] Token refreshed");
+    }
+
+    // 正常启动 TTS
+    if (audio2.connecttospeech(text.c_str(), "zh"))
+        return true;
+
+    Serial.println("[TTS] connecttospeech failed");
+
+    return false;
+}
 void voicePlay()
 {
-    if ((audio2.isplaying == 0) && Answer != "")
-    {
-        // String subAnswer = "";
-        // String answer = "";
-        // if (Answer.length() >= 100)
-        //     subAnswer = Answer.substring(0, 100);
-        // else
-        // {
-        //     subAnswer = Answer.substring(0);
-        //     lastsetence = true;
-        //     // startPlay = false;
-        // }
+    if (audio2.isplaying != 0)
+        return;
 
-        // Serial.print("subAnswer:");
-        // Serial.println(subAnswer);
-        int firstPeriodIndex = Answer.indexOf("。");
-        int secondPeriodIndex = 0;
+    if (Answer.length() == 0)
+        return;
 
-        if (firstPeriodIndex != -1)
-        {
-            secondPeriodIndex = Answer.indexOf("。", firstPeriodIndex + 1);
-            if (secondPeriodIndex == -1)
-                secondPeriodIndex = firstPeriodIndex;
-        }
-        else
-        {
-            secondPeriodIndex = firstPeriodIndex;
-        }
+    if (millis() - ttsIdleTime < 500)
+        return;
 
-        if (secondPeriodIndex != -1)
-        {
-            String answer = Answer.substring(0, secondPeriodIndex + 1);
-            Serial.print("answer: ");
-            Serial.println(answer);
-            Answer = Answer.substring(secondPeriodIndex + 2);
-            audio2.connecttospeech(answer.c_str(), "zh");
-        }
-        else
-        {
-            const char *chinesePunctuation = "？，：；,.";
+    int splitPos;
 
-            int lastChineseSentenceIndex = -1;
-
-            for (int i = 0; i < Answer.length(); ++i)
-            {
-                char currentChar = Answer.charAt(i);
-
-                if (strchr(chinesePunctuation, currentChar) != NULL)
-                {
-                    lastChineseSentenceIndex = i;
-                }
-            }
-
-            if (lastChineseSentenceIndex != -1)
-            {
-                String answer = Answer.substring(0, lastChineseSentenceIndex + 1);
-                audio2.connecttospeech(answer.c_str(), "zh");
-                Answer = Answer.substring(lastChineseSentenceIndex + 2);
-            }
-        }
-        startPlay = true;
-    }
+    if (Answer.length() > 120)
+        splitPos = findSafeSplit(Answer, 120);
     else
-    {
-        // digitalWrite(led3, LOW);
-    }
+        splitPos = Answer.length();
+
+    if (splitPos <= 0)
+        return;
+
+    String answer = Answer.substring(0, splitPos);
+    Answer = Answer.substring(splitPos);
+
+    Serial.print("[TTS PLAY] bytes=");
+    Serial.println(answer.length());
+
+    Serial.print("answer: ");
+    Serial.println(answer);
+
+    safeTTS(answer);
+    // audio2.connecttospeech(answer.c_str(), "zh");
 }
 
 void wifiConnect(const char *wifiData[][2], int numNetworks)
@@ -728,7 +784,6 @@ bool connectSavedWiFi()
 
     return true;
 }
-
 
 // void getTimeFromServer()
 // {
@@ -1520,8 +1575,8 @@ void setup()
     // pinMode(ADC,ANALOG);
     pinMode(key, INPUT_PULLUP);
     // 侧边两个小按键
-    pinMode(34, INPUT_PULLUP);
-    pinMode(35, INPUT_PULLUP);
+    pinMode(34, INPUT);
+    pinMode(35, INPUT);
     pinMode(led1, OUTPUT);
     pinMode(led2, OUTPUT);
     pinMode(led3, OUTPUT);
@@ -1575,14 +1630,16 @@ void setup()
     {
         Serial.println("iFlytek configuration missing.");
     }
+
+    digitalWrite(led1, LOW);
     // 启动时 NTP 同步
     getTimeFromServer();
     // ESP32 无 PSRAM，输入缓冲区增加到 20 KB
-    audio2.setBufsize(20000, -1);
+    audio2.setBufsize(12000, -1);
 
     audio2.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
-    audio2.setVolume(100); // 还是很小声 20260806
-    
+    audio2.setVolume(volume);
+
     // 鉴权 URL 现在改为按需生成
     // String Date = "Fri, 22 Mar 2024 03:35:56 GMT";
     // url = getUrl(websockets_server, "spark-api.xf-yun.com", "/v4.0/chat", Date);
@@ -1592,6 +1649,7 @@ void setup()
     // mainStatus = 0;
     // pendingMusicURL = "https://music.greed03.ccwu.cc/%E8%93%9D%E8%8E%B2%E8%8A%B1.mp3";
     // pendingMusicPlay = true;
+    digitalWrite(led1, HIGH);
 }
 
 void loop()
@@ -1632,6 +1690,41 @@ void loop()
 
     webSocketClient.poll();
     webSocketClient1.poll();
+
+    static bool lastVolUp = HIGH;
+    static bool lastVolDown = HIGH;
+    static uint32_t lastVolumeKeyTime = 0;
+
+    bool volUp = digitalRead(34);
+    bool volDown = digitalRead(35);
+
+    if (millis() - lastVolumeKeyTime > 150)
+    {
+        if (lastVolUp == HIGH && volUp == LOW)
+        {
+            volume = min(volume + 10, 100);
+            audio2.setVolume(volume);
+
+            Serial.print("[VOL] + -> ");
+            Serial.println(volume);
+
+            lastVolumeKeyTime = millis();
+        }
+
+        if (lastVolDown == HIGH && volDown == LOW)
+        {
+            volume = max(volume - 10, 0);
+            audio2.setVolume(volume);
+
+            Serial.print("[VOL] - -> ");
+            Serial.println(volume);
+
+            lastVolumeKeyTime = millis();
+        }
+    }
+
+    lastVolUp = volUp;
+    lastVolDown = volDown;
 
     // 按键事件：1=短按，2=长按
     uint8_t keyEvent = keyPressedEvent();
@@ -1719,6 +1812,17 @@ void loop()
             (unsigned long)cost);
     }
 
+    if (audio2.isplaying == 1)
+    {
+        ttsWasPlaying = true;
+    }
+    else if (ttsWasPlaying)
+    {
+        ttsWasPlaying = false;
+        ttsIdleTime = millis();
+        Serial.println("[TTS] stream ended, waiting DMA drain");
+    }
+
     // 检测音乐播放结束
     if (musicSessionActive && audio2.isplaying == 0)
     {
@@ -1730,21 +1834,18 @@ void loop()
         printHeapInfo("After MP3 Release");
     }
 
-    // if (audio2.isplaying == 1)
-    // {
-    //     digitalWrite(led3, HIGH);
-    // }
-    // else
-    // {
-    //     digitalWrite(led3, LOW);
-    //     if ((urlTime + 240000 < millis()) && (audio2.isplaying == 0))
-    //     {
-    //         urlTime = millis();
-    //         getTimeFromServer();
-    //         url = getUrl(websockets_server, "spark-api.xf-yun.com", "/v4.0/chat", Date);
-    //         url1 = getUrl(websockets_server1, "ws-api.xfyun.cn", "/v2/iat", Date);
-    //     }
-    // }
+    if (musicNotFound)
+    {
+        musicNotFound = false;
+
+        musicSessionActive = false;
+        audio2.stopAndRelease();
+
+        Serial.println("[MUSIC] Song not found");
+
+        audio2.connecttospeech("没有找到这首歌", "zh");
+    }
+
     // 根据播放状态控制 LED
     digitalWrite(led3, audio2.isplaying == 1 ? HIGH : LOW);
 }
@@ -1855,3 +1956,11 @@ float calculateRMS(uint8_t *buffer, int bufferSize)
 //     Serial.print("[Audio2 TTS finished] ");
 //     Serial.println(info);
 // }
+void audio_showstreamtitle(const char *info)
+{
+    if (strstr(info, "404") != NULL)
+    {
+        Serial.println("[MUSIC] 404 Not Found");
+        musicNotFound = true;
+    }
+}

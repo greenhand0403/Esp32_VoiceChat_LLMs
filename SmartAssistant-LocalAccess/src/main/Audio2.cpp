@@ -979,7 +979,7 @@ bool Audio2::connecttospeech(const char *speech, const char *lang)
     // API_KEY = "MYzsCF2FKO9rNK4qXh4HyMCA";
     // SECRET_KEY = "8CmQ0egq6jiyKGdzXvPr3dZf7hpFRlmK";
     uint16_t speechLen = strlen(speech);
-    uint16_t speechBuffLen = speechLen + 600;
+    uint16_t speechBuffLen = speechLen * 3 + 1;
     memcpy(m_lastHost, speech, 256);
     char *speechBuff = (char *)malloc(speechBuffLen);
     if (!speechBuff)
@@ -1102,21 +1102,25 @@ void Audio2::urlencode(char *buff, uint16_t buffLen, bool spacesOnly)
         }
         else
         {
+            if (j + 3 >= buffLen)
+            {
+                log_e("urlencode buffer overflow");
+                break;
+            }
+
             code1 = (c & 0xf) + '0';
             if ((c & 0xf) > 9)
                 code1 = (c & 0xf) - 10 + 'A';
+
             c = (c >> 4) & 0xf;
+
             code0 = c + '0';
             if (c > 9)
                 code0 = c - 10 + 'A';
+
             tmpbuff[j++] = '%';
             tmpbuff[j++] = code0;
             tmpbuff[j++] = code1;
-        }
-        if (j == buffLen - 1)
-        {
-            log_e("out of memory");
-            break;
         }
     }
     memcpy(buff, tmpbuff, j);

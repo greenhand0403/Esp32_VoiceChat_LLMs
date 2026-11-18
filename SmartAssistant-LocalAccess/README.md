@@ -74,7 +74,26 @@ https://music.greed03.ccwu.cc/唱歌了，welcome to New York。.mp3
 Start pending music:
 https://music.greed03.ccwu.cc/唱歌了，welcome to New York。.mp3
 
+bug4：
+缺少异常处理，播放不存在的音乐，没有任何提示
+连不上百度语音合成服务没有任何提示或重连的操作
+[ 61041][E][Audio2.cpp:1004] connecttospeech(): Baidu access token is empty
+
 ### 解决方案
+
+fix0：
+系统复位
+→ Audio2 URL Encode heap 越界
+→ 已修复
+明显吞句 / 掐尾
+→ UTF-8硬切 + TTS段间切换过快
+→ 当前基本修复
+长回答无法完整播完
+→ 当前两轮长文本均已完整播放
+→ 继续压力测试
+串口中的 ���
+→ 尚未定位
+→ 后续单独分析真实 bytes 和串口显示
 
 fix1：
 fix2：
@@ -84,8 +103,19 @@ fix2：
 第四步： 完善 Audio2 的播放结束和按键中断资源释放，确保能够连续进行“点歌 → 播放 → 对话 → 再点歌”。
 第五步： 单独优化 HTTPS 音乐缓冲和断流恢复，解决 [BUFFER LOW] 导致的卡顿
 
+fix3：
+加了字符串裁剪的处理，得到正确的URL。
+
+fix4：
+增加语音播放音乐不存在，以及开机获取百度token失败时，在对话开始时尝试重新获取百度token
+
 ### 补充
 
-找不到服务器的音乐时，播放语音提示，然后重新进入ai对话功能
+add1：侧边的按键功能，改为调节音量
 
-侧边的按键功能，改为调节音量
+### 测试记录
+
+今天广州天气如何？
+唱歌了
+你的眼神
+唱歌了，welcome to New York
