@@ -139,6 +139,7 @@ public:
     bool isRunning() { return m_f_running; }
     void loop();
     uint32_t stopSong();
+    void stopAndRelease();
     void forceMono(bool m);
     void setBalance(int8_t bal = 0);
     void setVolumeSteps(uint8_t steps);

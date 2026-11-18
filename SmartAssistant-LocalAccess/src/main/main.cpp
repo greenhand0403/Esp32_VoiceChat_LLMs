@@ -12,6 +12,7 @@
 #include <HTTPUpdate.h>
 #include <esp_ota_ops.h>
 #include <esp_heap_caps.h>
+#include <time.h>
 using namespace websockets;
 #define FW_VERSION "2.0.1"
 
@@ -29,6 +30,8 @@ const char *wifiData[][2] = {
 bool provisioningMode = false;
 bool pendingMusicPlay = false;
 String pendingMusicURL = "";
+// 当前是否处于一轮远程音乐播放会话中
+bool musicSessionActive = false;
 
 String APPID = ""; // 自己的星火大模型账号参数
 String APIKey = "";
@@ -49,7 +52,7 @@ bool ledstatus = true;
 bool startPlay = false;
 bool lastsetence = false;
 bool isReady = false;
-unsigned long urlTime = 0;
+
 unsigned long pushTime = 0;
 // 对话状态记录
 int mainStatus = 0;
@@ -433,9 +436,104 @@ void onEventsCallback1(WebsocketsEvent event, String data)
         Serial.println("Got a Pong!");
     }
 }
+
+// 直接读取当前系统时间，不访问任何服务器
+bool updateAuthDate()
+{
+    time_t now;
+    time(&now);
+
+    // 系统时间尚未有效
+    if (now < 1700000000)
+    {
+        Serial.println("[AUTH] System time invalid!");
+        return false;
+    }
+
+    struct tm timeinfo;
+    gmtime_r(&now, &timeinfo);
+
+    char buffer[40];
+
+    strftime(
+        buffer,
+        sizeof(buffer),
+        "%a, %d %b %Y %H:%M:%S GMT",
+        &timeinfo);
+
+    Date = String(buffer);
+    return true;
+}
+String getUrl(String Spark_url, String host, String path, String Date)
+{
+    // 本地鉴权
+    // 拼接字符串
+    String signature_origin = "host: " + host + "\n";
+    signature_origin += "date: " + Date + "\n";
+    signature_origin += "GET " + path + " HTTP/1.1";
+    // signature_origin="host: spark-api.xf-yun.com\ndate: Mon, 04 Mar 2024 19:23:20 GMT\nGET /v3.5/chat HTTP/1.1";
+
+    // hmac-sha256 加密
+    unsigned char hmac[32];
+    mbedtls_md_context_t ctx;
+    mbedtls_md_type_t md_type = MBEDTLS_MD_SHA256;
+    const size_t messageLength = signature_origin.length();
+    const size_t keyLength = APISecret.length();
+    mbedtls_md_init(&ctx);
+    mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(md_type), 1);
+    mbedtls_md_hmac_starts(&ctx, (const unsigned char *)APISecret.c_str(), keyLength);
+    mbedtls_md_hmac_update(&ctx, (const unsigned char *)signature_origin.c_str(), messageLength);
+    mbedtls_md_hmac_finish(&ctx, hmac);
+    mbedtls_md_free(&ctx);
+
+    // base64 编码
+    String signature_sha_base64 = base64::encode(hmac, sizeof(hmac) / sizeof(hmac[0]));
+
+    // 替换Date
+    Date.replace(",", "%2C");
+    Date.replace(" ", "+");
+    Date.replace(":", "%3A");
+    String authorization_origin = "api_key=\"" + APIKey + "\", algorithm=\"hmac-sha256\", headers=\"host date request-line\", signature=\"" + signature_sha_base64 + "\"";
+    String authorization = base64::encode(authorization_origin);
+    String url = Spark_url + '?' + "authorization=" + authorization + "&date=" + Date + "&host=" + host;
+    // 打印完整的签名鉴权 URL
+    // Serial.println(url);
+    return url;
+}
+// 刷新鉴权 URL
+bool refreshAuthUrls()
+{
+    if (!updateAuthDate())
+    {
+        return false;
+    }
+
+    url = getUrl(
+        websockets_server,
+        "spark-api.xf-yun.com",
+        "/v4.0/chat",
+        Date);
+
+    url1 = getUrl(
+        websockets_server1,
+        "ws-api.xfyun.cn",
+        "/v2/iat",
+        Date);
+
+    Serial.println("[AUTH] URLs refreshed.");
+    Serial.println("[AUTH] Date: " + Date);
+
+    return true;
+}
 void ConnServer()
 {
-    Serial.println("url:" + url);
+    if (!refreshAuthUrls())
+    {
+        Serial.println("[AUTH] LLM authentication failed.");
+        return;
+    }
+    // 完整鉴权 URL 中包含 API Key 等签名信息，不适合长期输出到日志
+    // Serial.println("url:" + url);
 
     webSocketClient.onMessage(onMessageCallback);
     webSocketClient.onEvent(onEventsCallback);
@@ -453,6 +551,11 @@ void ConnServer()
 
 void ConnServer1()
 {
+    if (!refreshAuthUrls())
+    {
+        Serial.println("[AUTH] ASR authentication failed.");
+        return;
+    }
     // Serial.println("url1:" + url1);
     webSocketClient1.onMessage(onMessageCallback1);
     webSocketClient1.onEvent(onEventsCallback1);
@@ -626,56 +729,76 @@ bool connectSavedWiFi()
     return true;
 }
 
-String getUrl(String Spark_url, String host, String path, String Date)
-{
-    // 本地鉴权
-    // 拼接字符串
-    String signature_origin = "host: " + host + "\n";
-    signature_origin += "date: " + Date + "\n";
-    signature_origin += "GET " + path + " HTTP/1.1";
-    // signature_origin="host: spark-api.xf-yun.com\ndate: Mon, 04 Mar 2024 19:23:20 GMT\nGET /v3.5/chat HTTP/1.1";
 
-    // hmac-sha256 加密
-    unsigned char hmac[32];
-    mbedtls_md_context_t ctx;
-    mbedtls_md_type_t md_type = MBEDTLS_MD_SHA256;
-    const size_t messageLength = signature_origin.length();
-    const size_t keyLength = APISecret.length();
-    mbedtls_md_init(&ctx);
-    mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(md_type), 1);
-    mbedtls_md_hmac_starts(&ctx, (const unsigned char *)APISecret.c_str(), keyLength);
-    mbedtls_md_hmac_update(&ctx, (const unsigned char *)signature_origin.c_str(), messageLength);
-    mbedtls_md_hmac_finish(&ctx, hmac);
-    mbedtls_md_free(&ctx);
-
-    // base64 编码
-    String signature_sha_base64 = base64::encode(hmac, sizeof(hmac) / sizeof(hmac[0]));
-
-    // 替换Date
-    Date.replace(",", "%2C");
-    Date.replace(" ", "+");
-    Date.replace(":", "%3A");
-    String authorization_origin = "api_key=\"" + APIKey + "\", algorithm=\"hmac-sha256\", headers=\"host date request-line\", signature=\"" + signature_sha_base64 + "\"";
-    String authorization = base64::encode(authorization_origin);
-    String url = Spark_url + '?' + "authorization=" + authorization + "&date=" + Date + "&host=" + host;
-    // 打印完整的签名鉴权 URL
-    // Serial.println(url);
-    return url;
-}
-
+// void getTimeFromServer()
+// {
+//     String timeurl = "https://www.baidu.com";
+//     HTTPClient http;
+//     http.begin(timeurl);
+//     const char *headerKeys[] = {"Date"};
+//     http.collectHeaders(headerKeys, sizeof(headerKeys) / sizeof(headerKeys[0]));
+//     int httpCode = http.GET();
+//     Date = http.header("Date");
+//     Serial.println(Date);
+//     http.end();
+//     // delay(50); // 可以根据实际情况调整延时时间
+// }
+// 配置 NTP，并在启动时等待获得有效时间
 void getTimeFromServer()
 {
-    String timeurl = "https://www.baidu.com";
-    HTTPClient http;
-    http.begin(timeurl);
-    const char *headerKeys[] = {"Date"};
-    http.collectHeaders(headerKeys, sizeof(headerKeys) / sizeof(headerKeys[0]));
-    int httpCode = http.GET();
-    Date = http.header("Date");
+    // 使用 NTP 同步系统时间，UTC 时区
+    configTime(
+        0,
+        0,
+        "pool.ntp.org",
+        "time.google.com");
+
+    Serial.println("[NTP] Syncing time...");
+
+    time_t now = 0;
+    int retry = 0;
+
+    // 最多等待约 10 秒
+    while (retry < 20)
+    {
+        time(&now);
+
+        // 判断时间是否已经有效
+        if (now > 1700000000)
+        {
+            break;
+        }
+
+        delay(500);
+        retry++;
+    }
+
+    if (now <= 1700000000)
+    {
+        Serial.println("[NTP] Time sync failed!");
+        Date = "";
+        return;
+    }
+
+    // 转换为 UTC 时间
+    struct tm timeinfo;
+    gmtime_r(&now, &timeinfo);
+
+    // 生成 HTTP Date 标准格式
+    char timeBuffer[40];
+
+    strftime(
+        timeBuffer,
+        sizeof(timeBuffer),
+        "%a, %d %b %Y %H:%M:%S GMT",
+        &timeinfo);
+
+    Date = String(timeBuffer);
+
+    Serial.print("[NTP] UTC Time: ");
     Serial.println(Date);
-    http.end();
-    // delay(50); // 可以根据实际情况调整延时时间
 }
+
 void startProvisioning()
 {
     provisioningMode = true;
@@ -795,13 +918,24 @@ void startProvisioning()
         preferences.putString("ssid", ssid);
         preferences.putString("password", password);
 
-        preferences.putString("bd_appid", baiduAppID);
-        preferences.putString("bd_apikey", baiduAPIKey);
-        preferences.putString("bd_secret", baiduSecret);
+        // API参数留空时保留原有NVS配置
+        if (baiduAppID.length() > 0)
+            preferences.putString("bd_appid", baiduAppID);
 
-        preferences.putString("xf_appid", xfyunAppID);
-        preferences.putString("xf_apikey", xfyunAPIKey);
-        preferences.putString("xf_secret", xfyunSecret);
+        if (baiduAPIKey.length() > 0)
+            preferences.putString("bd_apikey", baiduAPIKey);
+
+        if (baiduSecret.length() > 0)
+            preferences.putString("bd_secret", baiduSecret);
+
+        if (xfyunAppID.length() > 0)
+            preferences.putString("xf_appid", xfyunAppID);
+
+        if (xfyunAPIKey.length() > 0)
+            preferences.putString("xf_apikey", xfyunAPIKey);
+
+        if (xfyunSecret.length() > 0)
+            preferences.putString("xf_secret", xfyunSecret);
 
         preferences.end();
 
@@ -1204,6 +1338,168 @@ void checkForOTAUpdate()
     }
 }
 
+uint8_t keyPressedEvent()
+{
+    // 返回值：0=无事件，1=短按，2=长按3秒
+    static int lastReading = HIGH;
+    static int stableState = HIGH;
+    static uint32_t lastChange = 0;
+    static uint32_t pressStart = 0;
+    static bool longHandled = false;
+
+    int reading = digitalRead(key);
+    uint32_t now = millis();
+
+    // 检测电平变化
+    if (reading != lastReading)
+    {
+        lastChange = now;
+        lastReading = reading;
+    }
+
+    // 35ms 消抖
+    if (now - lastChange >= 35 &&
+        reading != stableState)
+    {
+        stableState = reading;
+
+        if (stableState == LOW)
+        {
+            pressStart = now;
+            longHandled = false;
+        }
+        else
+        {
+            // 松开按键：没有触发过长按才算短按
+            if (!longHandled)
+                return 1;
+        }
+    }
+
+    // 稳定按下超过3秒，触发一次长按
+    if (stableState == LOW &&
+        !longHandled &&
+        now - pressStart >= 3000)
+    {
+        longHandled = true;
+        return 2;
+    }
+
+    return 0;
+}
+
+void testHttpsDownload()
+{
+    const char *host = "music.greed03.ccwu.cc";
+    const char *path = "/Welcome%20to%20New%20York.mp3";
+    const size_t testSize = 128 * 1024;
+
+    WiFiClientSecure client;
+    // WiFiClient client;
+    client.setInsecure();
+    client.setTimeout(5000);
+
+    Serial.println("[TEST] Connecting HTTPS...");
+    printHeapInfo("Before HTTPS Test");
+    // http use 80 port, https use 443 port
+    if (!client.connect(host, 443))
+    {
+        Serial.println("[TEST] HTTPS connect failed");
+        return;
+    }
+
+    client.printf(
+        "GET %s HTTP/1.1\r\n"
+        "Host: %s\r\n"
+        "Range: bytes=65536-196607\r\n"
+        "Connection: close\r\n"
+        "\r\n",
+        path, host);
+
+    // 读取 HTTP 响应头
+    String status = client.readStringUntil('\n');
+    status.trim();
+    Serial.println("[TEST] " + status);
+
+    if (!status.startsWith("HTTP/1.1 200") &&
+        !status.startsWith("HTTP/1.1 206"))
+    {
+        Serial.println("[TEST] Unexpected HTTP status");
+        client.stop();
+        return;
+    }
+
+    while (client.connected())
+    {
+        String line = client.readStringUntil('\n');
+
+        if (line == "\r" || line.length() == 0)
+            break;
+    }
+
+    uint8_t buffer[1024];
+    size_t total = 0;
+
+    uint32_t start = millis();
+    uint32_t lastReport = start;
+    uint32_t lastData = start;
+
+    while (millis() - start < 30000 && total < testSize)
+    {
+        int available = client.available();
+
+        if (available > 0)
+        {
+            size_t len = min(
+                (size_t)available,
+                min(sizeof(buffer), testSize - total));
+
+            int n = client.read(buffer, len);
+
+            if (n > 0)
+            {
+                total += n;
+                lastData = millis();
+            }
+        }
+
+        uint32_t now = millis();
+
+        if (now - lastReport >= 5000)
+        {
+            float speed = total * 1000.0f /
+                          max((uint32_t)1, now - start) /
+                          1024.0f;
+
+            Serial.printf(
+                "[TEST] total=%u, avg=%.2f KiB/s, "
+                "noData=%lu ms, connected=%d\n",
+                (unsigned)total,
+                speed,
+                (unsigned long)(now - lastData),
+                client.connected() ? 1 : 0);
+
+            lastReport = now;
+        }
+
+        if (!client.connected() && client.available() == 0)
+        {
+            Serial.println("[TEST] Connection closed");
+            break;
+        }
+
+        delay(1);
+    }
+
+    Serial.printf(
+        "[TEST] Finished: %u bytes in %lu ms\n",
+        (unsigned)total,
+        (unsigned long)(millis() - start));
+
+    client.stop();
+    printHeapInfo("After HTTPS Test");
+}
+
 void setup()
 {
     // 查看NVS里面保存的WiFi配置信息
@@ -1223,6 +1519,7 @@ void setup()
     printFirmwareInfo();
     // pinMode(ADC,ANALOG);
     pinMode(key, INPUT_PULLUP);
+    // 侧边两个小按键
     pinMode(34, INPUT_PULLUP);
     pinMode(35, INPUT_PULLUP);
     pinMode(led1, OUTPUT);
@@ -1240,6 +1537,12 @@ void setup()
     }
     // WiFi 已连接，先检查 OTA 版本
     checkForOTAUpdate();
+    // 关闭 WiFi Modem Sleep，降低流媒体接收延迟
+    WiFi.setSleep(false);
+
+    Serial.printf(
+        "[WiFi] Modem Sleep: %s\n",
+        WiFi.getSleep() ? "ON" : "OFF");
     //
     // 第二步：只有 WiFi 成功后
     // 才初始化语音助手
@@ -1272,18 +1575,18 @@ void setup()
     {
         Serial.println("iFlytek configuration missing.");
     }
-
+    // 启动时 NTP 同步
     getTimeFromServer();
-    // 限制缓冲区大小，好像没有达到优化效果
-    // audio2.setBufsize(10000, -1);
+    // ESP32 无 PSRAM，输入缓冲区增加到 20 KB
+    audio2.setBufsize(20000, -1);
 
     audio2.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
     audio2.setVolume(100); // 还是很小声 20260806
-
+    
+    // 鉴权 URL 现在改为按需生成
     // String Date = "Fri, 22 Mar 2024 03:35:56 GMT";
-    url = getUrl(websockets_server, "spark-api.xf-yun.com", "/v4.0/chat", Date);
-    url1 = getUrl(websockets_server1, "ws-api.xfyun.cn", "/v2/iat", Date);
-    urlTime = millis();
+    // url = getUrl(websockets_server, "spark-api.xf-yun.com", "/v4.0/chat", Date);
+    // url1 = getUrl(websockets_server1, "ws-api.xfyun.cn", "/v2/iat", Date);
 
     // 测试直接播放音乐会不会卡顿：实验①不关闭对话功能，结果还是会卡顿；实验②不初始化语音对话功能，结果还是会卡顿
     // mainStatus = 0;
@@ -1304,6 +1607,20 @@ void loop()
             startOTA();
             return;
         }
+        if (cmd == "nettest")
+        {
+            // 必须在播放器空闲时执行
+            if (audio2.isplaying == 0 && !musicSessionActive)
+            {
+                testHttpsDownload();
+            }
+            else
+            {
+                Serial.println("[TEST] Stop audio first");
+            }
+
+            return;
+        }
     }
 
     if (provisioningMode)
@@ -1315,75 +1632,121 @@ void loop()
 
     webSocketClient.poll();
     webSocketClient1.poll();
-    // delay(10);
+
+    // 按键事件：1=短按，2=长按
+    uint8_t keyEvent = keyPressedEvent();
+
+    if (keyEvent != 0)
+    {
+        // 停止音乐和 TTS
+        pendingMusicPlay = false;
+        audio2.stopAndRelease();
+        musicSessionActive = false;
+
+        startPlay = false;
+        isReady = false;
+        Answer = "";
+        askquestion = "";
+
+        adc_start_flag = 0;
+        adc_complete_flag = 0;
+
+        if (keyEvent == 2)
+        {
+            Serial.println("[KEY] Long press 3s");
+            Serial.println("[WiFi] Enter provisioning mode");
+
+            // 停止现有 WebSocket 会话
+            webSocketClient.close();
+            webSocketClient1.close();
+
+            // 复用原来的配网函数
+            startProvisioning();
+            return;
+        }
+
+        if (keyEvent == 1)
+        {
+            Serial.println("[KEY] Short press");
+            printHeapInfo("Before ASR");
+
+            adc_start_flag = 1;
+            Serial.println("Start recognition");
+
+            ConnServer1();
+            return;
+        }
+    }
+
     if (startPlay)
     {
         voicePlay();
     }
-    // 播放服务器音乐
+
     if (pendingMusicPlay)
     {
-
         pendingMusicPlay = false;
 
         Serial.println("Start pending music:");
-
         Serial.println(pendingMusicURL);
+
         printHeapInfo("Before MP3");
-        audio2.connecttohost(pendingMusicURL.c_str());
+
+        bool connected =
+            audio2.connecttohost(pendingMusicURL.c_str());
+
+        musicSessionActive = connected;
+
         printHeapInfo("After MP3 Connect");
+
+        if (!connected)
+        {
+            Serial.println("[MUSIC] Connection failed");
+            audio2.stopAndRelease();
+        }
     }
+
+    uint32_t t0 = millis();
+
     audio2.loop();
 
-    if (audio2.isplaying == 1)
+    uint32_t cost = millis() - t0;
+
+    if (musicSessionActive && cost > 100)
     {
-        digitalWrite(led3, HIGH);
-    }
-    else
-    {
-        digitalWrite(led3, LOW);
-        if ((urlTime + 240000 < millis()) && (audio2.isplaying == 0))
-        {
-            urlTime = millis();
-            getTimeFromServer();
-            url = getUrl(websockets_server, "spark-api.xf-yun.com", "/v4.0/chat", Date);
-            url1 = getUrl(websockets_server1, "ws-api.xfyun.cn", "/v2/iat", Date);
-        }
+        Serial.printf(
+            "[AUDIO LOOP SLOW] cost=%lu ms\n",
+            (unsigned long)cost);
     }
 
-    if (digitalRead(key) == LOW)
+    // 检测音乐播放结束
+    if (musicSessionActive && audio2.isplaying == 0)
     {
-        // 先停止正在执行的音频播放
-        audio2.stopSong();
-        // TODO: 还需要完善播放停止后的网络资源回收
-        printHeapInfo("Before ASR");
-        audio2.isplaying = 0;
-        startPlay = false;
-        isReady = false;
-        Answer = "";
-        Serial.printf("Start recognition\r\n\r\n");
+        Serial.println("[MUSIC] Playback ended");
 
-        adc_start_flag = 1;
-        // Serial.println(esp_get_free_heap_size());
+        musicSessionActive = false;
+        audio2.stopAndRelease();
 
-        if (urlTime + 240000 < millis()) // 超过4分钟，重新做一次鉴权
-        {
-            urlTime = millis();
-            getTimeFromServer();
-            url = getUrl(websockets_server, "spark-api.xf-yun.com", "/v4.0/chat", Date);
-            url1 = getUrl(websockets_server1, "ws-api.xfyun.cn", "/v2/iat", Date);
-        }
-        askquestion = "";
-        // audio2.connecttospeech(askquestion.c_str(), "zh");
-        ConnServer1();
-        // ConnServer();
-        // delay(6000);
-        // audio1.Record();
-        adc_complete_flag = 0;
-
-        // Serial.println(text);
-        // checkLen(text);
+        printHeapInfo("After MP3 Release");
     }
+
+    // if (audio2.isplaying == 1)
+    // {
+    //     digitalWrite(led3, HIGH);
+    // }
+    // else
+    // {
+    //     digitalWrite(led3, LOW);
+    //     if ((urlTime + 240000 < millis()) && (audio2.isplaying == 0))
+    //     {
+    //         urlTime = millis();
+    //         getTimeFromServer();
+    //         url = getUrl(websockets_server, "spark-api.xf-yun.com", "/v4.0/chat", Date);
+    //         url1 = getUrl(websockets_server1, "ws-api.xfyun.cn", "/v2/iat", Date);
+    //     }
+    // }
+    // 根据播放状态控制 LED
+    digitalWrite(led3, audio2.isplaying == 1 ? HIGH : LOW);
 }
 
 void getText(String role, String content)

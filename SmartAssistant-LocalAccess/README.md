@@ -16,10 +16,10 @@ QQ群666392809 开发板模式
 
 本项目在原项目基础上进行了二次开发，增加了以下功能：
 
-- [x] 简单 WiFi 配网
+- [x] 简单 WiFi 配网，支持长按 3s 重新进入配网模式
 - [x] 连接 WiFi 后自动更新百度 api token
 - [x] 可播放远程服务器上的音乐
-- [ ] OTA 升级
+- [x] OTA 升级
 
 ### 已知问题
 
@@ -59,3 +59,33 @@ Start recognition
 
 bug2：
 无法打断音乐的播放，好像按键说话和播放音乐的功能同时在进行
+
+bug3：
+连续说话时无法自动裁剪字符串找到歌曲：
+例如我一口气说完：唱歌了，welcome to New York
+此时的日志是：
+唱歌了，welcome to New York
+xunfeiyun return message:
+{"code":0,"message":"success","sid":"iat000d5de2@dx1a1e9e8cf2ad217802","data":{"result":{"ws":[{"bg":297,"cw":[{"sc":0,"w":"。"}]}],"sn":2,"ls":true,"bg":0,"ed":0},"status":2}}
+唱歌了，welcome to New York。
+status == 2
+Connnection1 Closed
+https://music.greed03.ccwu.cc/唱歌了，welcome to New York。.mp3
+Start pending music:
+https://music.greed03.ccwu.cc/唱歌了，welcome to New York。.mp3
+
+### 解决方案
+
+fix1：
+fix2：
+第一步： 取消空闲时每四分钟自动刷新鉴权。
+第二步： 使用 NTP 同步 ESP32 系统时间，替代 getTimeFromServer()。
+第三步： 每次需要建立 ASR 或大模型 WebSocket 时，生成新的鉴权 URL，彻底删除 urlTime 机制。
+第四步： 完善 Audio2 的播放结束和按键中断资源释放，确保能够连续进行“点歌 → 播放 → 对话 → 再点歌”。
+第五步： 单独优化 HTTPS 音乐缓冲和断流恢复，解决 [BUFFER LOW] 导致的卡顿
+
+### 补充
+
+找不到服务器的音乐时，播放语音提示，然后重新进入ai对话功能
+
+侧边的按键功能，改为调节音量

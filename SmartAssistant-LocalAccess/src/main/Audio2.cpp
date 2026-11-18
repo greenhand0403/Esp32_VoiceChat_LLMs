@@ -2753,6 +2753,12 @@ uint32_t Audio2::stopSong()
     i2s_zero_dma_buffer((i2s_port_t)m_i2s_num);
     return pos;
 }
+void Audio2::stopAndRelease()
+{
+    // 停止播放、重置缓冲区与解码器、
+    // 关闭 HTTP / HTTPS 连接
+    setDefaults();
+}
 //---------------------------------------------------------------------------------------------------------------------
 bool Audio2::pauseResume()
 {
@@ -3909,19 +3915,19 @@ void Audio2::processWebFile()
 
     uint32_t availableBytes = _client->available(); // available from stream
     // 打印调试信息
-    static uint32_t lastPrint = 0;
+    // static uint32_t lastPrint = 0;
 
-    if (millis() - lastPrint >= 500)
-    {
-        lastPrint = millis();
+    // if (millis() - lastPrint >= 500)
+    // {
+    //     lastPrint = millis();
 
-        Serial.printf(
-            "[AUDIO] t=%lu, net=%lu, buf=%u, free=%u\n",
-            millis(),
-            (unsigned long)availableBytes,
-            (unsigned int)InBuff.bufferFilled(),
-            (unsigned int)InBuff.freeSpace());
-    }
+    //     Serial.printf(
+    //         "[AUDIO] t=%lu, net=%lu, buf=%u, free=%u\n",
+    //         millis(),
+    //         (unsigned long)availableBytes,
+    //         (unsigned int)InBuff.bufferFilled(),
+    //         (unsigned int)InBuff.freeSpace());
+    // }
     // chunked data tramsfer - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if (m_f_chunked)
     {
@@ -3931,6 +3937,21 @@ void Audio2::processWebFile()
         availableBytes = min(availableBytes, chunkSize);
         if (m_f_tts)
             m_contentlength = chunkSize;
+    }
+
+    static uint32_t lastDiag = 0;
+
+    if (f_stream &&
+        InBuff.bufferFilled() < 4096 &&
+        millis() - lastDiag >= 1000)
+    {
+        lastDiag = millis();
+
+        Serial.printf(
+            "[BUF DIAG] tls=%u, filled=%u, write=%u\n",
+            (unsigned)_client->available(),
+            (unsigned)InBuff.bufferFilled(),
+            (unsigned)InBuff.writeSpace());
     }
 
     // if the buffer is often almost empty issue a warning - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -3945,7 +3966,14 @@ void Audio2::processWebFile()
     if (m_audioDataSize)
         availableBytes = min(m_audioDataSize - (byteCounter - m_audioDataStart), availableBytes);
 
-    int16_t bytesAddedToBuffer = _client->read(InBuff.getWritePtr(), availableBytes);
+    int16_t bytesAddedToBuffer = 0;
+
+    // 只有存在可读数据时才调用 TLS read
+    if (availableBytes > 0)
+    {
+        bytesAddedToBuffer =
+            _client->read(InBuff.getWritePtr(), availableBytes);
+    }
 
     if (bytesAddedToBuffer > 0)
     {
@@ -3955,6 +3983,55 @@ void Audio2::processWebFile()
         if (m_controlCounter == 100)
             audioDataCount += bytesAddedToBuffer;
         InBuff.bytesWritten(bytesAddedToBuffer);
+    }
+
+    // 每 5 秒统计一次实际读取的网络数据量
+    static uint32_t statTime = 0;
+    static uint32_t receivedBytes = 0;
+    static uint32_t minBuffer = UINT32_MAX;
+
+    if (statTime == 0)
+    {
+        statTime = millis();
+    }
+
+    if (bytesAddedToBuffer > 0)
+    {
+        receivedBytes += bytesAddedToBuffer;
+    }
+
+    uint32_t filled = InBuff.bufferFilled();
+
+    if (filled < minBuffer)
+    {
+        minBuffer = filled;
+    }
+
+    uint32_t elapsed = millis() - statTime;
+
+    if (elapsed >= 5000)
+    {
+        float speed =
+            receivedBytes * 1000.0f / elapsed / 1024.0f;
+
+        Serial.printf(
+            "[NET STAT] speed=%.2f KiB/s, "
+            "minBuf=%lu, RSSI=%d, "
+            "connected=%d, "
+            "received=%lu/%lu, "
+            "available=%lu\n",
+
+            speed,
+            (unsigned long)minBuffer,
+            WiFi.RSSI(),
+            _client->connected() ? 1 : 0,
+            (unsigned long)byteCounter,
+            (unsigned long)m_contentlength,
+            (unsigned long)_client->available());
+
+        receivedBytes = 0;
+        minBuffer = UINT32_MAX;
+        statTime = millis();
     }
 
     if (!f_stream)
@@ -4078,7 +4155,7 @@ void Audio2::processWebFile()
     }
 
     lowBuffer = nowLow;
-    
+
     // play audio data - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if (f_stream)
     {
